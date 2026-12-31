@@ -1,0 +1,36 @@
+name: Import source
+
+on:
+  workflow_dispatch:
+    inputs:
+      archive_url:
+        description: Signed URL of the source archive
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  import-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download and extract archive
+        env:
+          ARCHIVE_URL: ${{ inputs.archive_url }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/bc-deploy-source.tar.gz "$ARCHIVE_URL"
+          tar -xzf /tmp/bc-deploy-source.tar.gz -C .
+
+      - name: Commit source
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Add BC Deploy 0.1.0 extension, tests, and documentation"
+          git push origin HEAD:refs/heads/main
