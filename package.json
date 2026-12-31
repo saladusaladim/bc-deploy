@@ -1,0 +1,377 @@
+{
+  "name": "bc-deploy",
+  "displayName": "BC Deploy",
+  "description": "Package and deploy Business Central per-tenant extensions from VS Code. Dependency-aware async deployments, multi-environment overview, secrets in .env files, and safe version checks.",
+  "version": "0.1.0",
+  "publisher": "saladusaladim",
+  "author": "Daniel Wedenborg",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/saladusaladim/bc-deploy.git"
+  },
+  "bugs": {
+    "url": "https://github.com/saladusaladim/bc-deploy/issues"
+  },
+  "homepage": "https://github.com/saladusaladim/bc-deploy#readme",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "business central",
+    "dynamics 365",
+    "AL",
+    "deploy",
+    "PTE",
+    "per-tenant extension",
+    "admin center"
+  ],
+  "icon": "media/icon.png",
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "bc-deploy",
+          "title": "BC Deploy",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "bc-deploy": [
+        {
+          "type": "webview",
+          "id": "bcDeploy.overview",
+          "name": "Deployment Center",
+          "contextualTitle": "BC Deploy"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "bcDeploy.openDashboard",
+        "title": "Open Deployment Center",
+        "category": "BC Deploy",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "bcDeploy.refreshDashboard",
+        "title": "Refresh Dashboard",
+        "category": "BC Deploy",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "bcDeploy.deployCurrentApp",
+        "title": "Deploy Extension for Active Project...",
+        "category": "BC Deploy",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "bcDeploy.deployWorkspace",
+        "title": "Deploy Extensions...",
+        "category": "BC Deploy",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "bcDeploy.packageWorkspace",
+        "title": "Package Workspace Extensions",
+        "category": "BC Deploy",
+        "icon": "$(package)"
+      },
+      {
+        "command": "bcDeploy.incrementVersion",
+        "title": "Increment Extension Version...",
+        "category": "BC Deploy",
+        "icon": "$(versions)"
+      },
+      {
+        "command": "bcDeploy.checkVersions",
+        "title": "Check Versions Against Environment...",
+        "category": "BC Deploy",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "bcDeploy.syncAll",
+        "title": "Sync All Environments",
+        "category": "BC Deploy",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "bcDeploy.setEnvironmentSecret",
+        "title": "Set Environment Secret...",
+        "category": "BC Deploy",
+        "icon": "$(key)"
+      },
+      {
+        "command": "bcDeploy.unpublishOldVersions",
+        "title": "Unpublish Old Extension Versions...",
+        "category": "BC Deploy",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "bcDeploy.scaffoldWorkspace",
+        "title": "Set Up Workspace...",
+        "category": "BC Deploy",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "bcDeploy.showLog",
+        "title": "Show Log",
+        "category": "BC Deploy",
+        "icon": "$(output)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "bcDeploy.refreshDashboard",
+          "when": "view == bcDeploy.overview",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "bcDeploy.refreshDashboard",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "BC Deploy",
+      "properties": {
+        "bcDeploy.environments": {
+          "type": "array",
+          "default": [],
+          "markdownDescription": "Environments that are not defined in a `.vscode/launch.json` file. Each entry supports `name`, `environmentName`, `environmentType`, `tenantId`, `clientId`, `clientSecret`, `clientSecretVar`, and `envKey`.",
+          "items": {
+            "type": "object",
+            "required": [
+              "environmentName"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Display name for the environment profile."
+              },
+              "environmentName": {
+                "type": "string",
+                "description": "Business Central environment name, as shown in the Admin Center."
+              },
+              "environmentType": {
+                "type": "string",
+                "enum": [
+                  "Sandbox",
+                  "Production"
+                ]
+              },
+              "tenantId": {
+                "type": "string",
+                "description": "Microsoft Entra tenant ID or verified domain. Supports `${env:NAME}` and `${secret:NAME}`."
+              },
+              "clientId": {
+                "type": "string",
+                "description": "Microsoft Entra application (client) ID. Supports `${env:NAME}`."
+              },
+              "clientSecret": {
+                "type": "string",
+                "markdownDescription": "Secret value or reference. Prefer `${env:NAME}`, `${secret:NAME}`, or `clientSecretVar` instead of a literal secret."
+              },
+              "clientSecretVar": {
+                "type": "string",
+                "description": "Name of the variable that holds the client secret in `.env.bcdeploy` or the process environment."
+              },
+              "clientIdVar": {
+                "type": "string",
+                "description": "Optional variable name for the client ID. Defaults to BCDEPLOY_<ENVKEY>_CLIENT_ID."
+              },
+              "tenantIdVar": {
+                "type": "string",
+                "description": "Optional variable name for the tenant ID. Defaults to BCDEPLOY_<ENVKEY>_TENANT_ID."
+              },
+              "envKey": {
+                "type": "string",
+                "description": "Key used to build the default credential variable names. Defaults to the environment name in upper snake case."
+              }
+            }
+          }
+        },
+        "bcDeploy.secrets.file": {
+          "type": "string",
+          "default": ".env.bcdeploy",
+          "scope": "resource",
+          "markdownDescription": "Secrets file, relative to the workspace root. The file is added to `.gitignore` when BC Deploy writes a secret to it. Also read from each environment's workspace folder."
+        },
+        "bcDeploy.package.command": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "Optional shell command that packages one extension. It runs with the project folder as the working directory. Supports `${projectDir}`, `${appName}`, `${appId}`, `${appVersion}`, `${outputDir}`, and `${workspaceRoot}`. Leave empty to use the AL extension's **Package** command."
+        },
+        "bcDeploy.package.outputDir": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "Optional output folder for `bcDeploy.package.command`, relative to the workspace root. BC Deploy searches this folder and the workspace for a fresh `.app` package."
+        },
+        "bcDeploy.version.checkEnvironment": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Compare each local app version with the installed version in the selected environment. Extensions that are already current are skipped."
+        },
+        "bcDeploy.version.askBeforeDeploy": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Before deploying, offer to increment the version manually when the environment already has the same or a newer version."
+        },
+        "bcDeploy.version.allowDowngrade": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Allow deploying a local version that is lower than the version installed in the environment. Use with care."
+        },
+        "bcDeploy.dependencies.autoInstallExternal": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Let Business Central install or update external dependencies automatically. When off, missing or outdated external dependencies block the deployment."
+        },
+        "bcDeploy.deploy.includeLocalDependencies": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Automatically include workspace extensions that a selected extension depends on, in dependency order."
+        },
+        "bcDeploy.deploy.deploymentSchedule": {
+          "type": "string",
+          "enum": [
+            "Immediate",
+            "UpdateWindow",
+            "NextMinorUpdate",
+            "NextMajorUpdate"
+          ],
+          "enumDescriptions": [
+            "Upload and install now. BC Deploy waits for each extension to be installed before it continues.",
+            "Schedule the install for the environment's next update window. Dependent extensions are not deployed while the install is pending.",
+            "New extensions cannot use this schedule. Available for updates to installed extensions.",
+            "New extensions cannot use this schedule. Available for updates to installed extensions."
+          ],
+          "default": "Immediate",
+          "scope": "resource",
+          "description": "Deployment schedule sent to the Admin Center PTE install endpoint."
+        },
+        "bcDeploy.deploy.syncMode": {
+          "type": "string",
+          "enum": [
+            "Add",
+            "ForceSync"
+          ],
+          "enumDescriptions": [
+            "Add new tables and fields without deleting data. Recommended for normal deployments.",
+            "Force synchronization. Can remove data in tables or fields that were removed from the extension."
+          ],
+          "default": "Add",
+          "scope": "resource",
+          "description": "Schema synchronization mode used when the extension is installed."
+        },
+        "bcDeploy.deploy.languageId": {
+          "type": "string",
+          "default": "en-US",
+          "scope": "resource",
+          "description": "Language ID sent with the PTE install request, for example en-US or da-DK."
+        },
+        "bcDeploy.deploy.acceptIsvEula": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "markdownDescription": "Accept the ISV end-user license terms and the Microsoft terms for API installs without a prompt. Leave this off to review and accept the terms in a dialog for each deployment."
+        },
+        "bcDeploy.cleanup.unpublishOldVersions": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "markdownDescription": "After a successful install, unpublish older versions of the same per-tenant extension that are no longer installed. Uses the Automation API and needs the `Automation.ReadWrite.All` permission. Failures are reported as warnings and do not fail the deployment."
+        },
+        "bcDeploy.poll.intervalMs": {
+          "type": "number",
+          "default": 3000,
+          "minimum": 500,
+          "scope": "window",
+          "description": "Milliseconds between status checks while waiting for an install operation."
+        },
+        "bcDeploy.poll.timeoutSeconds": {
+          "type": "number",
+          "default": 1800,
+          "minimum": 30,
+          "scope": "window",
+          "description": "Maximum time in seconds to wait for one extension install operation."
+        },
+        "bcDeploy.api.baseUrl": {
+          "type": "string",
+          "default": "https://api.businesscentral.dynamics.com",
+          "scope": "window",
+          "description": "Base URL for the Business Central Admin Center and Automation APIs."
+        },
+        "bcDeploy.api.loginBaseUrl": {
+          "type": "string",
+          "default": "https://login.microsoftonline.com",
+          "scope": "window",
+          "description": "Microsoft Entra login base URL used for the client credentials flow."
+        },
+        "bcDeploy.api.scope": {
+          "type": "string",
+          "default": "https://api.businesscentral.dynamics.com/.default",
+          "scope": "window",
+          "description": "OAuth scope requested for the Business Central API access token."
+        },
+        "bcDeploy.api.adminCenterVersion": {
+          "type": "string",
+          "default": "v2.29",
+          "pattern": "^v[0-9]+\\.[0-9]+$",
+          "scope": "window",
+          "description": "Admin Center API version. PTE uploads need v2.29 or later."
+        },
+        "bcDeploy.api.automationVersion": {
+          "type": "string",
+          "default": "v2.0",
+          "pattern": "^v[0-9]+\\.[0-9]+$",
+          "scope": "window",
+          "description": "Automation API version, used to unpublish old non-installed extension versions."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs --production",
+    "build:dev": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "preview:build": "node scripts/build-preview.mjs",
+    "package": "npm run build && vsce package --no-dependencies --out bc-deploy.vsix",
+    "vscode:prepublish": "npm run build"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "jsonc-parser": "^3.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.6.0",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/vscode": "1.95.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
