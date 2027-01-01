@@ -13,6 +13,16 @@ import {
   type CleanupResult,
   type DeploymentHooks,
 } from '../core/deploy';
+import {
+  clearHistory,
+  createEmptyHistoryStore,
+  detectVersionChanges,
+  filterHistory,
+  historyExportJson,
+  isHistoryExportFormat,
+  recordDeploymentRun,
+  versionChangesToCsv,
+} from '../core/history';
 import { evaluateAppForEnvironment } from '../core/status';
 import { buildScheduledOperations, buildUpdateInfoView, scheduledOperationKey, toDeferredSchedule } from '../core/scheduled';
 import type {
@@ -25,6 +35,7 @@ import type {
   EnvironmentNextUpdate,
   EnvironmentUpdateInfo,
   EnvironmentUpdateWindow,
+  HistoryStore,
   HostSettings,
   InstalledApp,
   LocalApp,
@@ -40,6 +51,7 @@ import type {
 } from '../core/types';
 import { compareVersions, incrementVersion, isValidVersion } from '../core/version';
 import type { OutputLogger } from './output';
+import { HistoryFileStore } from './historyStore';
 import { packageLocalApp } from './packaging';
 import { scaffoldWorkspace, type ScaffoldResult } from './scaffold';
 import { envFileLabel, resolveSecretsFile, storeEnvironmentSecret } from './secrets';
@@ -150,6 +162,10 @@ export class DashboardManager {
   private panel?: vscode.WebviewPanel;
   private deployment?: DeploymentSnapshot;
   private currentRun?: Promise<void>;
+  private historyFile?: HistoryFileStore;
+  private history: HistoryStore = createEmptyHistoryStore();
+  private historyStorageKey?: string;
+  private historyStorageError?: string;
   private syncingAll = false;
   private autoSyncStarted = false;
   private notice?: Notice;
@@ -311,6 +327,7 @@ export class DashboardManager {
       this.modelError = undefined;
       this.loadedAt = new Date().toISOString();
       this.loaded = true;
+      await this.ensureHistoryLoaded();
       for (const warning of model.warnings) {
         this.logger.log(`Workspace: ${warning}`);
       }
@@ -492,6 +509,12 @@ export class DashboardManager {
     }
 
     const warnings = [...(model?.warnings ?? []), ...(this.modelError ? [this.modelError] : [])];
+    const history = {
+      runs: this.history.runs,
+      versionChanges: this.history.versionChanges,
+      persistent: Boolean(this.historyFile?.persistent),
+      storageError: this.historyStorageError,
+    };
 
     return {
       workspaceName: model?.paths.name ?? 'No workspace',
@@ -502,6 +525,7 @@ export class DashboardManager {
       apps: uiApps,
       appViews,
       deployment: this.deployment,
+      history,
       isDeploying: Boolean(this.currentRun),
       busy: {
         syncingAll: this.syncingAll,
@@ -511,6 +535,35 @@ export class DashboardManager {
       warnings,
       notice: this.notice,
     };
+  }
+
+  private async ensureHistoryLoaded(): Promise<void> {
+    const storageDir = this.context.storageUri?.fsPath;
+    const key = storageDir ?? '';
+    if (this.historyStorageKey === key && this.historyFile) {
+      return;
+    }
+    this.historyStorageKey = key;
+    this.historyFile = new HistoryFileStore(storageDir ? path.join(storageDir, 'history.json') : undefined);
+    const loaded = await this.historyFile.load();
+    this.history = loaded.store;
+    this.historyStorageError = loaded.error;
+    if (loaded.error) {
+      this.logger.log(`Deployment history: ${loaded.error}`);
+    }
+  }
+
+  private async persistHistory(): Promise<void> {
+    if (!this.historyFile) {
+      return;
+    }
+    const error = await this.historyFile.save(this.history);
+    if (error !== this.historyStorageError) {
+      this.historyStorageError = error;
+      if (error) {
+        this.logger.log(`Deployment history: ${error}`);
+      }
+    }
   }
 
   private applyUpdateInfo(
@@ -598,8 +651,26 @@ export class DashboardManager {
         );
         runtime.installedApps = apps;
         runtime.envInfo = info;
-        runtime.syncedAt = new Date().toISOString();
+        const syncedAt = new Date().toISOString();
+        runtime.syncedAt = syncedAt;
         runtime.syncError = undefined;
+        const historyResult = detectVersionChanges(
+          this.history,
+          { id: env.id, envName: env.environmentName },
+          apps,
+          syncedAt,
+        );
+        if (historyResult.changed) {
+          this.history = historyResult.store;
+          await this.persistHistory();
+        }
+        if (historyResult.changes.length > 0) {
+          this.logger.log(
+            `Version changes in ${env.environmentName}: ${historyResult.changes
+              .map((change) => `${change.name} (${change.kind}${change.toVersion ? ` ${change.toVersion}` : ''})`)
+              .join(', ')}.`,
+          );
+        }
         if (scheduledResult.status === 'fulfilled') {
           runtime.scheduledOperations = scheduledResult.value;
           runtime.scheduledLoadedAt = new Date().toISOString();
@@ -1061,6 +1132,11 @@ export class DashboardManager {
     this.deployment = result;
     this.currentRun = undefined;
     resolveDone();
+    this.history = recordDeploymentRun(this.history, result, {
+      schedule: deploySettings.deploymentSchedule,
+      syncMode: deploySettings.syncMode,
+    });
+    await this.persistHistory();
 
     const installed = result.steps.filter((step) => step.status === 'succeeded').length;
     const skipped = result.steps.filter((step) => step.status === 'skipped').length;
@@ -1449,6 +1525,86 @@ export class DashboardManager {
     return true;
   }
 
+  /** Exports saved runs and version changes as JSON or version changes as CSV. Returns the saved path, or undefined when cancelled. */
+  async exportHistoryFlow(envId?: string, format: 'json' | 'csv' = 'json'): Promise<string | undefined> {
+    await this.ensureLoaded();
+    const env = envId ? this.findEnv(envId) : undefined;
+    if (envId && !env) {
+      throw new Error('Environment not found. Refresh the dashboard and try again.');
+    }
+    const exportedAt = new Date().toISOString();
+    const stamp = exportedAt.slice(0, 10);
+    const slug = env
+      ? `-${env.profileName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'environment'}`
+      : '';
+    const fileName = `bc-deploy-history${slug}-${stamp}.${format}`;
+    const rootDir = this.model?.paths.rootDir;
+    const defaultUri = rootDir ? vscode.Uri.file(path.join(rootDir, fileName)) : vscode.Uri.file(fileName);
+    const target = await vscode.window.showSaveDialog({
+      title: `Export deployment history as ${format.toUpperCase()}`,
+      defaultUri,
+      filters: format === 'csv' ? { CSV: ['csv'] } : { JSON: ['json'] },
+    });
+    if (!target) {
+      return undefined;
+    }
+    const content =
+      format === 'csv'
+        ? versionChangesToCsv(filterHistory(this.history, env?.id).versionChanges)
+        : historyExportJson(this.history, {
+            envId: env?.id,
+            envName: env?.environmentName,
+            workspace: this.model?.paths.name,
+            exportedAt,
+          });
+    try {
+      await vscode.workspace.fs.writeFile(target, Buffer.from(content, 'utf8'));
+    } catch (error) {
+      throw new Error(`Could not write the history export: ${firstLine(describeDeploymentError(error))}`);
+    }
+    const label = format === 'csv' ? 'version changes (CSV)' : 'deployment history (JSON)';
+    const savedPath = target.fsPath || target.toString();
+    this.logger.log(
+      `Exported ${label}${env ? ` for ${env.profileName} (${env.environmentName})` : ' for all environments'} to ${savedPath}.`,
+    );
+    this.setNotice(
+      'info',
+      `Exported ${label}${env ? ` for ${env.profileName}` : ' for all environments'}${
+        target.fsPath ? ` to ${path.basename(target.fsPath)}` : ''
+      }.`,
+    );
+    this.broadcast();
+    return savedPath;
+  }
+
+  /** Clears saved runs and version changes for one environment, or for all environments. Keeps version snapshots. */
+  async clearHistoryFlow(envId?: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const env = envId ? this.findEnv(envId) : undefined;
+    if (envId && !env) {
+      throw new Error('Environment not found. Refresh the dashboard and try again.');
+    }
+    const scope = env ? `for ${env.profileName} (${env.environmentName})` : 'for all environments';
+    const choice = await vscode.window.showWarningMessage(
+      `Clear deployment history ${scope}?`,
+      {
+        modal: true,
+        detail:
+          'Saved deployment runs and installed-version changes for this scope are deleted from the workspace history file. Version snapshots that detect future changes are kept. This cannot be undone.',
+      },
+      'Clear History',
+    );
+    if (!choice) {
+      return false;
+    }
+    this.history = clearHistory(this.history, env?.id);
+    await this.persistHistory();
+    this.logger.log(`Cleared deployment history ${scope}.`);
+    this.setNotice('info', `Cleared deployment history ${scope}.`);
+    this.broadcast();
+    return true;
+  }
+
   async openAppJson(appId?: string): Promise<void> {
     await this.ensureLoaded();
     let app = appId ? this.findApp(appId) : this.getActiveApp();
@@ -1559,6 +1715,19 @@ export class DashboardManager {
         case 'cancelScheduled':
           if (typeof message.envId === 'string' && typeof message.key === 'string') {
             await this.cancelScheduledFlow(message.envId, message.key);
+          }
+          break;
+        case 'exportHistory':
+          if (message.envId === undefined || typeof message.envId === 'string') {
+            await this.exportHistoryFlow(
+              typeof message.envId === 'string' ? message.envId : undefined,
+              isHistoryExportFormat(message.format) ? message.format : 'json',
+            );
+          }
+          break;
+        case 'clearHistory':
+          if (message.envId === undefined || typeof message.envId === 'string') {
+            await this.clearHistoryFlow(typeof message.envId === 'string' ? message.envId : undefined);
           }
           break;
         case 'updateSetting':

@@ -181,6 +181,41 @@ function PreviewRoot(): ReactNode {
         }, 600);
         break;
       }
+      case 'exportHistory':
+        setState((previous) => {
+          const env = message.envId ? previous.envs.find((candidate) => candidate.id === message.envId) : undefined;
+          return {
+            ...previous,
+            notice: {
+              kind: 'info',
+              message: `Preview: export of ${message.format.toUpperCase()} history${env ? ` for ${env.profileName}` : ' for all environments'} is simulated. No file was written.`,
+              at: Date.now(),
+            },
+          };
+        });
+        break;
+      case 'clearHistory':
+        setState((previous) => {
+          const env = message.envId ? previous.envs.find((candidate) => candidate.id === message.envId) : undefined;
+          return {
+            ...previous,
+            history: {
+              ...previous.history,
+              runs: message.envId
+                ? previous.history.runs.filter((run) => run.envId !== message.envId)
+                : [],
+              versionChanges: message.envId
+                ? previous.history.versionChanges.filter((change) => change.envId !== message.envId)
+                : [],
+            },
+            notice: {
+              kind: 'info',
+              message: `Preview: deployment history${env ? ` for ${env.profileName}` : ''} was cleared in this preview. No file was changed.`,
+              at: Date.now(),
+            },
+          };
+        });
+        break;
       default:
         console.info('[preview] webview message', message);
     }

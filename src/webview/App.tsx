@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { formatDuration } from '../core/history';
 import type {
   AppEnvState,
   AppEnvView,
   DashboardState,
+  DeploymentRunStatus,
   DeploymentSchedule,
   DeploymentSnapshot,
   DeploymentStep,
@@ -10,9 +12,11 @@ import type {
   InstalledApp,
   SyncMode,
   UiEnvironment,
+  UiHistory,
   UiLocalApp,
   UiSettingKey,
   UiSettings,
+  VersionChangeRecord,
   WebviewToHostMessage,
 } from '../core/types';
 
@@ -38,6 +42,7 @@ type IconName =
   | 'layers'
   | 'database'
   | 'clock'
+  | 'history'
   | 'arrowUp'
   | 'arrowRight'
   | 'key'
@@ -109,6 +114,13 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
     <>
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 7.2V12l3.3 2" />
+    </>
+  ),
+  history: (
+    <>
+      <path d="M3.8 12a8.2 8.2 0 1 0 2.4-5.8" />
+      <path d="M3.8 4.6v4.6h4.6" />
+      <path d="M12 7.6V12l3 1.8" />
     </>
   ),
   arrowUp: (
@@ -306,6 +318,44 @@ function clockTime(iso: string | undefined): string {
   return Number.isFinite(date.getTime())
     ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     : '';
+}
+
+function formatLocalDateTime(iso: string | undefined, withSeconds = false): string {
+  if (!iso) {
+    return '';
+  }
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) {
+    return iso;
+  }
+  return date.toLocaleString([], {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(withSeconds ? { second: '2-digit' as const } : {}),
+  });
+}
+
+const HISTORY_STATUS_LABEL: Record<DeploymentRunStatus, string> = {
+  running: 'Running',
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  scheduled: 'Scheduled',
+};
+
+function versionChangeLabel(change: VersionChangeRecord): string {
+  if (change.kind === 'installed') {
+    return change.toVersion ? `Installed v${change.toVersion}` : 'Installed';
+  }
+  if (change.kind === 'removed') {
+    return change.fromVersion ? `Removed (was v${change.fromVersion})` : 'Removed';
+  }
+  if (change.fromVersion && change.toVersion) {
+    return `v${change.fromVersion} → v${change.toVersion}`;
+  }
+  return change.toVersion ? `Updated to v${change.toVersion}` : 'Updated';
 }
 
 function statusIcon(state: AppEnvState, hasBlockers: boolean): IconName {
@@ -917,10 +967,300 @@ function ScheduledInstallsPanel({
   );
 }
 
+function HistoryPanel({
+  env,
+  history,
+  post,
+}: {
+  env: UiEnvironment;
+  history: UiHistory;
+  post: (message: WebviewToHostMessage) => void;
+}): ReactNode {
+  const runs = history.runs.filter((run) => run.envId === env.id);
+  const changes = history.versionChanges.filter((change) => change.envId === env.id);
+  const empty = runs.length === 0 && changes.length === 0;
+
+  return (
+    <div className="card history-card" id="panel-history" role="tabpanel" aria-labelledby="tab-history">
+      <div className="panel-heading history-heading">
+        <div>
+          <h3>Deployment history in {env.profileName}</h3>
+          <span className="panel-heading-meta">
+            {runs.length} run{runs.length === 1 ? '' : 's'} · {changes.length} version change{changes.length === 1 ? '' : 's'} ·{' '}
+            {history.persistent
+              ? 'Saved in VS Code workspace storage'
+              : 'Not saved: VS Code workspace storage is not available'}
+          </span>
+        </div>
+        <div className="history-actions">
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            onClick={() => post({ type: 'exportHistory', envId: env.id, format: 'json' })}
+            title="Save deployment runs with step timings and version changes for this environment as JSON"
+          >
+            <Icon name="file" size={14} /> Export JSON
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            onClick={() => post({ type: 'exportHistory', envId: env.id, format: 'csv' })}
+            title="Save installed-version changes for this environment as CSV"
+          >
+            <Icon name="file" size={14} /> Export CSV
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger-quiet btn-small"
+            onClick={() => post({ type: 'clearHistory', envId: env.id })}
+            disabled={empty}
+            title={empty ? 'No saved history for this environment.' : `Clear saved history for ${env.profileName}`}
+          >
+            <Icon name="trash" size={14} /> Clear history
+          </button>
+        </div>
+      </div>
+
+      {history.storageError && (
+        <div className="callout callout-warning history-callout" role="status">
+          <Icon name="warning" size={16} />
+          <div>
+            <strong>History could not be saved.</strong> {history.storageError}
+          </div>
+        </div>
+      )}
+
+      <div className="history-note">
+        <Icon name="info" size={14} />
+        <span>
+          BC Deploy keeps the last 50 runs and 500 version changes for this workspace. It records a version change after
+          a deployment and when a sync finds a different installed version. Export JSON for full runs; export CSV for
+          change records.
+        </span>
+      </div>
+
+      <section className="history-section" aria-labelledby="history-changes-heading">
+        <div className="history-section-head">
+          <h4 id="history-changes-heading">Installed version changes</h4>
+          <span className="count-pill">{changes.length}</span>
+        </div>
+        {changes.length === 0 ? (
+          <div className="empty-inline">
+            <Icon name="arrowUp" size={20} />
+            <div>
+              <strong>No version changes recorded yet</strong>
+              <span>
+                A deployment that installs a version, or a sync that finds a changed installed version, adds an entry here.
+              </span>
+            </div>
+          </div>
+        ) : (
+          <ul className="history-change-list">
+            {changes.map((change) => (
+              <li key={change.id} className={`history-change change-${change.kind}`}>
+                <span className={`history-change-icon change-icon-${change.kind}`}>
+                  <Icon
+                    name={change.kind === 'installed' ? 'upload' : change.kind === 'removed' ? 'trash' : 'arrowUp'}
+                    size={14}
+                  />
+                </span>
+                <div className="history-change-body">
+                  <div className="history-change-top">
+                    <span className="history-change-name">{change.name}</span>
+                    <span className={`version-change change-text-${change.kind}`}>{versionChangeLabel(change)}</span>
+                  </div>
+                  <div className="history-change-meta">
+                    {change.publisher && <span>{change.publisher}</span>}
+                    <span className="mono" title={change.appId}>
+                      {shortId(change.appId)}
+                    </span>
+                    <span className="history-source">{change.source === 'deployment' ? 'Deployment' : 'Sync'}</span>
+                    {change.runId && (
+                      <span title={`Run ${change.runId}`}>
+                        Run <span className="mono">{shortId(change.runId)}</span>
+                      </span>
+                    )}
+                    <span title={change.at}>
+                      {formatLocalDateTime(change.at)} · {relativeTime(change.at)}
+                    </span>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="history-section" aria-labelledby="history-runs-heading">
+        <div className="history-section-head">
+          <h4 id="history-runs-heading">Deployment runs</h4>
+          <span className="count-pill">{runs.length}</span>
+        </div>
+        {runs.length === 0 ? (
+          <div className="empty-inline">
+            <Icon name="history" size={20} />
+            <div>
+              <strong>No deployments recorded yet</strong>
+              <span>
+                Runs to {env.profileName} appear here with step timings, operation IDs, errors, and cleanup results.
+              </span>
+            </div>
+          </div>
+        ) : (
+          <ul className="history-run-list">
+            {runs.map((run) => {
+              const duration = formatDuration(run.startedAt, run.finishedAt);
+              const iconName: IconName =
+                run.status === 'succeeded'
+                  ? 'check'
+                  : run.status === 'failed'
+                    ? 'close'
+                    : run.status === 'scheduled'
+                      ? 'clock'
+                      : 'spinner';
+              const title =
+                run.status === 'succeeded'
+                  ? `Deployed to ${run.envLabel}`
+                  : run.status === 'scheduled'
+                    ? `Scheduled in ${run.envLabel}`
+                    : run.status === 'failed'
+                      ? 'Deployment failed'
+                      : `Deploying to ${run.envLabel}`;
+              return (
+                <li key={run.runId}>
+                  <details className={`history-run run-${run.status}`}>
+                    <summary>
+                      <span className={`history-run-icon run-icon-${run.status}`}>
+                        <Icon name={iconName} size={15} />
+                      </span>
+                      <span className="history-run-summary">
+                        <span className="history-run-title-row">
+                          <span className="history-run-title">{title}</span>
+                          <span className={`history-run-status status-${run.status}`}>
+                            {HISTORY_STATUS_LABEL[run.status]}
+                          </span>
+                        </span>
+                        <span className="history-run-meta">
+                          <span title={run.startedAt}>{formatLocalDateTime(run.startedAt, true)}</span>
+                          <span>{relativeTime(run.startedAt)}</span>
+                          {duration && <span>Duration {duration}</span>}
+                          {run.steps.length > 0 && (
+                            <span>
+                              {run.steps.length} step{run.steps.length === 1 ? '' : 's'} · {run.installedCount} installed
+                              {run.skippedCount > 0 ? ` · ${run.skippedCount} skipped` : ''}
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                      <span className="history-run-chevron" aria-hidden="true">
+                        <Icon name="arrowRight" size={14} />
+                      </span>
+                    </summary>
+                    <div className="history-run-body">
+                      <div className="history-run-options">
+                        {run.schedule && (
+                          <span>
+                            Schedule: <strong>{run.schedule}</strong>
+                          </span>
+                        )}
+                        {run.syncMode && (
+                          <span>
+                            Sync mode: <strong>{run.syncMode}</strong>
+                          </span>
+                        )}
+                        <span title={run.runId}>
+                          Run <span className="mono">{shortId(run.runId)}</span>
+                        </span>
+                      </div>
+                      {run.error && (
+                        <div className="callout callout-error deploy-error history-run-error" role="alert">
+                          <Icon name="warning" size={16} />
+                          <div>{run.error}</div>
+                        </div>
+                      )}
+                      {run.steps.length > 0 && (
+                        <ol className="deploy-steps history-steps">
+                          {run.steps.map((step) => {
+                            const stepDuration = formatDuration(step.startedAt, step.finishedAt);
+                            return (
+                              <li key={`${step.appId}-${step.order}`} className={`deploy-step step-${step.status}`}>
+                                <span className={`step-marker marker-${step.status}`}>
+                                  <Icon name={stepIcon(step.status)} size={15} />
+                                </span>
+                                <div className="step-body">
+                                  <div className="step-title-row">
+                                    <span className="step-order">{step.order}</span>
+                                    <span className="step-name">{step.name}</span>
+                                    <span className="version-chip">v{step.version}</span>
+                                    <span className={`role-badge role-${step.role}`}>
+                                      {step.role === 'dependency' ? 'Dependency' : 'Selected'}
+                                    </span>
+                                    <span className={`step-status step-status-${step.status}`}>
+                                      {STEP_LABEL[step.status]}
+                                    </span>
+                                  </div>
+                                  {step.message && <div className="step-message">{step.message}</div>}
+                                  {(step.installedVersion || stepDuration || step.operationId) && (
+                                    <div className="step-meta history-step-meta">
+                                      {step.installedVersion && (
+                                        <span>
+                                          {step.previousVersion && step.previousVersion !== step.installedVersion
+                                            ? `v${step.previousVersion} → v${step.installedVersion}`
+                                            : `Installed v${step.installedVersion}`}
+                                        </span>
+                                      )}
+                                      {stepDuration && (
+                                        <span title={`${step.startedAt ?? ''} – ${step.finishedAt ?? ''}`}>
+                                          Duration {stepDuration}
+                                        </span>
+                                      )}
+                                      {step.operationId && (
+                                        <span>
+                                          Operation{' '}
+                                          <span className="mono" title={step.operationId}>
+                                            {step.operationId}
+                                          </span>
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  {step.cleanup && (
+                                    <div className={`step-cleanup cleanup-${step.cleanup.status}`}>
+                                      {step.cleanup.unpublishedVersions.length > 0 && (
+                                        <span>
+                                          <Icon name="trash" size={12} /> Unpublished old:{' '}
+                                          {step.cleanup.unpublishedVersions.join(', ')}
+                                        </span>
+                                      )}
+                                      {step.cleanup.warnings.length > 0 && (
+                                        <span className="cleanup-warning">
+                                          <Icon name="warning" size={12} /> {step.cleanup.warnings[0]}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      )}
+                    </div>
+                  </details>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
 export function App({ state, mode, post }: AppProps): ReactNode {
   const [selectedEnvId, setSelectedEnvId] = useState('');
   const [selectedAppId, setSelectedAppId] = useState('');
-  const [detailTab, setDetailTab] = useState<'workspace' | 'installed' | 'scheduled'>('workspace');
+  const [detailTab, setDetailTab] = useState<'workspace' | 'installed' | 'scheduled' | 'history'>('workspace');
   const [installedSearch, setInstalledSearch] = useState('');
   const [logsOpen, setLogsOpen] = useState(false);
   const detailRef = useRef<HTMLElement | null>(null);
@@ -1628,6 +1968,20 @@ export function App({ state, mode, post }: AppProps): ReactNode {
                 {selectedEnv.scheduledLoadedAt ? selectedEnv.scheduledOperations.length : '—'}
               </span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              id="tab-history"
+              aria-selected={detailTab === 'history'}
+              aria-controls="panel-history"
+              className={`tab${detailTab === 'history' ? ' is-active' : ''}`}
+              onClick={() => setDetailTab('history')}
+            >
+              <Icon name="history" size={15} /> History{' '}
+              <span className="count-pill">
+                {state.history.runs.filter((run) => run.envId === selectedEnv.id).length}
+              </span>
+            </button>
           </div>
 
           {detailTab === 'workspace' && (
@@ -2031,6 +2385,10 @@ export function App({ state, mode, post }: AppProps): ReactNode {
               busyKeys={state.busy.cancellingScheduledKeys}
               post={post}
             />
+          )}
+
+          {detailTab === 'history' && (
+            <HistoryPanel env={selectedEnv} history={state.history} post={post} />
           )}
 
           {detailTab === 'installed' && (

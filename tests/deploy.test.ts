@@ -603,6 +603,88 @@ describe('runDeployment scheduled installs', () => {
   });
 });
 
+describe('runDeployment step timings and version metadata', () => {
+  const lib = app('lib', 'Lib', '1.1.0.0');
+  const main = app('main', 'Main', '2.0.0.0', [{ id: 'lib', name: 'Lib', version: '1.1.0.0' }]);
+
+  it('records start and finish times and install versions for succeeded steps', async () => {
+    const api = new FakeApi();
+    api.installed = [installed('lib', 'Lib', '1.0.0.0')];
+    api.queue(
+      'lib',
+      { id: 'op-lib', status: 'InProgress' },
+      { status: 'Succeeded', targetAppVersion: '1.1.0.0' },
+    );
+    api.queue('main', { id: 'op-main', status: 'Succeeded', targetAppVersion: '2.0.0.0' });
+    const { hooks } = makeHooks();
+
+    const result = await runDeployment(request([main], [main, lib]), api, hooks);
+
+    expect(result.status).toBe('succeeded');
+    expect(result.finishedAt).toBe('2026-03-01T08:00:03.000Z');
+    expect(result.steps[0]).toMatchObject({
+      status: 'succeeded',
+      previousVersion: '1.0.0.0',
+      installedVersion: '1.1.0.0',
+      startedAt: '2026-03-01T08:00:00.000Z',
+      finishedAt: '2026-03-01T08:00:03.000Z',
+    });
+    expect(result.steps[1]).toMatchObject({
+      status: 'succeeded',
+      installedVersion: '2.0.0.0',
+      // Packaging for all steps starts at the beginning of the run; the upload waits for Lib.
+      startedAt: '2026-03-01T08:00:00.000Z',
+      finishedAt: '2026-03-01T08:00:03.000Z',
+    });
+    expect(result.steps[1].previousVersion).toBeUndefined();
+  });
+
+  it('sets finish times on failed and blocked steps', async () => {
+    const api = new FakeApi();
+    api.queue('lib', new Error('HTTP 400 bad package'));
+    const { hooks } = makeHooks();
+
+    const result = await runDeployment(request([main], [main, lib]), api, hooks);
+
+    expect(result.status).toBe('failed');
+    expect(result.steps[0].status).toBe('failed');
+    expect(result.steps[0].startedAt).toBeDefined();
+    expect(result.steps[0].finishedAt).toBe(result.finishedAt);
+    expect(result.steps[1].status).toBe('blocked');
+    expect(result.steps[1].finishedAt).toBe(result.finishedAt);
+  });
+
+  it('sets finish times on scheduled and blocked steps', async () => {
+    const api = new FakeApi();
+    api.queue('lib', { id: 'op-lib', status: 'Scheduled' });
+    const { hooks } = makeHooks();
+
+    const result = await runDeployment(
+      request([main], [main, lib], { settings: makeSettings({ deploymentSchedule: 'UpdateWindow' }) }),
+      api,
+      hooks,
+    );
+
+    expect(result.status).toBe('scheduled');
+    expect(result.steps[0].status).toBe('scheduled');
+    expect(result.steps[0].finishedAt).toBe(result.finishedAt);
+    expect(result.steps[1].status).toBe('blocked');
+    expect(result.steps[1].finishedAt).toBe(result.finishedAt);
+  });
+
+  it('sets a finish time on skipped steps', async () => {
+    const api = new FakeApi();
+    api.installed = [installed('main', 'Main', '2.0.0.0')];
+    const { hooks } = makeHooks();
+
+    const result = await runDeployment(request([main], [main]), api, hooks);
+
+    expect(result.steps[0].status).toBe('skipped');
+    expect(result.steps[0].startedAt).toBeUndefined();
+    expect(result.steps[0].finishedAt).toBeDefined();
+  });
+});
+
 describe('cleanup of old versions', () => {
   const main = app('main', 'Main', '2.0.0.0');
 

@@ -119,6 +119,12 @@
         "icon": "$(tools)"
       },
       {
+        "command": "bcDeploy.exportHistory",
+        "title": "Export Deployment History...",
+        "category": "BC Deploy",
+        "icon": "$(history)"
+      },
+      {
         "command": "bcDeploy.showLog",
         "title": "Show Log",
         "category": "BC Deploy",

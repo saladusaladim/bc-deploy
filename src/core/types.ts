@@ -349,6 +349,14 @@ export interface DeploymentStep {
   message?: string;
   operationId?: string;
   cleanup?: DeploymentStepCleanup;
+  /** ISO timestamp when work on this step started (packaging). */
+  startedAt?: string;
+  /** ISO timestamp when the step reached its final state. */
+  finishedAt?: string;
+  /** Version installed in the environment before this step ran, when an installed version existed. */
+  previousVersion?: string;
+  /** Version reported as installed after this step succeeded. */
+  installedVersion?: string;
 }
 
 export type DeploymentRunStatus = 'running' | 'succeeded' | 'failed' | 'scheduled';
@@ -366,6 +374,65 @@ export interface DeploymentSnapshot {
   error?: string;
 }
 
+export type VersionChangeKind = 'installed' | 'updated' | 'removed';
+export type VersionChangeSource = 'deployment' | 'sync';
+
+export interface VersionChangeRecord {
+  id: string;
+  /** ISO timestamp when the change was recorded. */
+  at: string;
+  envId: string;
+  envName: string;
+  appId: string;
+  name: string;
+  publisher?: string;
+  kind: VersionChangeKind;
+  fromVersion?: string;
+  toVersion?: string;
+  source: VersionChangeSource;
+  runId?: string;
+}
+
+export interface DeploymentHistoryRun {
+  runId: string;
+  envId: string;
+  envName: string;
+  envLabel: string;
+  startedAt: string;
+  finishedAt?: string;
+  status: DeploymentRunStatus;
+  error?: string;
+  schedule?: DeploymentSchedule;
+  syncMode?: SyncMode;
+  steps: DeploymentStep[];
+  installedCount: number;
+  skippedCount: number;
+}
+
+export interface HistoryAppSnapshot {
+  appId?: string;
+  name?: string;
+  publisher?: string;
+  version: string;
+}
+
+/** Saved per-workspace deployment history, version changes, and the last installed-app snapshot per environment. */
+export interface HistoryStore {
+  version: 1;
+  runs: DeploymentHistoryRun[];
+  versionChanges: VersionChangeRecord[];
+  /** Environment ID -> normalized app ID -> last seen installed app. */
+  installedSnapshots: Record<string, Record<string, HistoryAppSnapshot>>;
+}
+
+export interface UiHistory {
+  runs: DeploymentHistoryRun[];
+  versionChanges: VersionChangeRecord[];
+  /** True when history is saved in VS Code workspace storage. */
+  persistent: boolean;
+  storageError?: string;
+}
+
 export interface Notice {
   kind: 'info' | 'warning' | 'error';
   message: string;
@@ -381,6 +448,7 @@ export interface DashboardState {
   apps: UiLocalApp[];
   appViews: Record<string, Record<string, AppEnvView>>;
   deployment?: DeploymentSnapshot;
+  history: UiHistory;
   isDeploying: boolean;
   busy: {
     syncingAll: boolean;
@@ -404,6 +472,8 @@ export type WebviewToHostMessage =
   | { type: 'unpublishOld'; envId: string; appId: string }
   | { type: 'refreshScheduled'; envId: string }
   | { type: 'cancelScheduled'; envId: string; key: string }
+  | { type: 'exportHistory'; envId?: string; format: 'json' | 'csv' }
+  | { type: 'clearHistory'; envId?: string }
   | { type: 'updateSetting'; key: UiSettingKey; value: boolean | string }
   | { type: 'openPanel' }
   | { type: 'openAppJson'; appId: string }

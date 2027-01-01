@@ -374,6 +374,52 @@ export function registerCommands(
     await vscode.window.showTextDocument(document, { preview: false });
   });
 
+  registerSafe(context, loggerAdapter, 'bcDeploy.exportHistory', async () => {
+    await manager.ensureLoaded();
+    interface ScopePick extends vscode.QuickPickItem {
+      envId: string;
+    }
+    interface FormatPick extends vscode.QuickPickItem {
+      format: 'json' | 'csv';
+    }
+    const scopePicks: ScopePick[] = [
+      {
+        label: 'All environments',
+        description: 'Deployment runs and version changes for every environment',
+        envId: '',
+      },
+      ...manager.getEnvironments().map((env) => ({
+        label: env.profileName,
+        description: env.environmentName,
+        envId: env.id,
+      })),
+    ];
+    const scope = await vscode.window.showQuickPick(scopePicks, {
+      placeHolder: 'Select the environments to export history for',
+    });
+    if (!scope) {
+      return;
+    }
+    const formatPicks: FormatPick[] = [
+      {
+        label: 'JSON',
+        description: 'Deployment runs with step timings and version changes',
+        format: 'json',
+      },
+      { label: 'CSV', description: 'Version changes only, one row per change', format: 'csv' },
+    ];
+    const format = await vscode.window.showQuickPick(formatPicks, {
+      placeHolder: 'Select the export format',
+    });
+    if (!format) {
+      return;
+    }
+    const savedPath = await manager.exportHistoryFlow(scope.envId || undefined, format.format);
+    if (savedPath) {
+      void vscode.window.showInformationMessage('BC Deploy: Deployment history exported.');
+    }
+  });
+
   registerSafe(context, loggerAdapter, 'bcDeploy.showLog', () => {
     logger.show();
   });

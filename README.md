@@ -15,6 +15,10 @@ Package and deploy Business Central per-tenant extensions (PTEs) from VS Code. B
 
 ![Scheduled installs with blocked dependent extensions](docs/screenshots/light-scheduled.png)
 
+![Deployment history in light mode](docs/screenshots/light-history.png)
+
+![Deployment history in dark mode](docs/screenshots/dark-history.png)
+
 ![BC Deploy in the activity bar sidebar](docs/screenshots/light-sidebar.png)
 
 </details>
@@ -30,6 +34,7 @@ Package and deploy Business Central per-tenant extensions (PTEs) from VS Code. B
 - **Version checks**: apps already at the installed version are skipped; a newer installed version blocks deployment unless downgrades are allowed. Version increments are always manual.
 - **Optional cleanup**: after a successful install, unpublish older versions of the same PTE that are no longer installed (off by default).
 - **Scheduled installs**: list pending scheduled PTE operations for each environment, show the environment's next update window date and time, see which workspace extensions wait for them and when they can continue, and cancel pending versions through the Admin Center API.
+- **Deployment history**: every finished deployment run is saved per workspace with step timings, operation IDs, errors, and cleanup results. Installed-version changes are recorded after deployments and detected on environment syncs. The **History** tab shows them per environment and exports JSON or CSV change records.
 - **Dark and light themes**: the dashboard uses VS Code theme CSS variables, so it follows the active color theme.
 - **Safe by default**: workspace trust is required to package, deploy, or change settings; EULA terms are confirmed before a deployment; client secrets in logs are redacted.
 
@@ -153,6 +158,7 @@ Requirements for a successful sync: complete credentials, an environment name th
   - **Blocked** — a blocker exists; select the cell to read the details.
 - **Environment detail**: workspace apps, installed apps, and scheduled installs tabs, version comparison, blockers and warnings, dependency list, deployment plan with roles (`requested` / `dependency`), quick actions **app.json**, **Bump version**, **Deploy**, and **Unpublish old versions now**.
 - **Scheduled installs**: lists pending PTE operations for the selected environment from `GET .../apps/scheduledPteOperations`: extension, target version, schedule, platform release when returned, creation time, and operation ID. The panel also shows the environment's current or next update window date and time in UTC from `GET .../settings/upgrade`, plus the selected next environment update from `GET .../updates` when one is scheduled. Each row shows the workspace extensions that depend on the scheduled app, directly or through another workspace app, and says when they can continue, with a concrete time when the environment provides one (for example, after the install runs in the next update window on 1 Jan 2027, 22:00–23:00 UTC, or in the next major update on 15 Jan 2027, 02:00 UTC). If the API returns no timing for the schedule, the text falls back to the schedule name. The inspector for a blocked dependent shows the same concrete wait, blocked deployment steps use the same wording, and **Deploy** is disabled while local dependencies are included automatically. Use **Refresh scheduled** to reload the list and **Cancel scheduled install** to cancel a pending version after a confirmation dialog. Environment cards and tabs show the number of pending scheduled installs.
+- **History**: the selected environment's saved deployment runs and installed-version changes. Each run shows start and finish time, total duration, status, schedule and sync mode, error message, and every step with its duration, operation ID, version change, and cleanup result. Version changes show installed, updated, and removed apps with the time, source (Deployment or Sync), and run ID. **Export JSON** saves the environment's runs and version changes with step timings; **Export CSV** saves only the environment's version changes as one row per change. **Clear history** removes saved runs and version changes for the environment after a confirmation dialog and keeps the last installed-version snapshot, so future changes are still detected. History is saved in VS Code workspace storage, keeps the last 50 runs and 500 version changes, and contains no secrets. Past run logs are not saved; step messages, timings, and errors are.
 - **Deployment progress**: the latest run stays visible with every step's status, operation ID, error message, cleanup result, and a collapsible run log.
 - **Settings**: toggles for version checks, old-version cleanup, external dependency auto-install, and EULA acceptance, plus schedule and schema sync mode selectors. These write to VS Code settings for the workspace.
 
@@ -235,6 +241,7 @@ Installed apps, newer versions, and Global/Marketplace/DEV entries are never unp
 | BC Deploy: Sync All Environments | `bcDeploy.syncAll` | Syncs every environment. |
 | BC Deploy: Set Environment Secret... | `bcDeploy.setEnvironmentSecret` | Prompts for a secret without echo and stores it in `.env.bcdeploy` or SecretStorage. |
 | BC Deploy: Unpublish Old Extension Versions... | `bcDeploy.unpublishOldVersions` | Runs the cleanup check for one app in one environment. |
+| BC Deploy: Export Deployment History... | `bcDeploy.exportHistory` | Exports saved deployment runs and version changes as JSON, or version changes only as CSV, for all environments or one environment. |
 | BC Deploy: Set Up Workspace... | `bcDeploy.scaffoldWorkspace` | Creates sample `launch.json`, `.env.bcdeploy.example`, and `.gitignore` entry; opens `launch.json`. |
 | BC Deploy: Show Log | `bcDeploy.showLog` | Shows the **BC Deploy** output channel. |
 
@@ -298,15 +305,15 @@ All API calls use Node's built-in `fetch`, `FormData`, and `Blob`; no HTTP libra
 Checked locally on 2027-01-01:
 
 - `npm run typecheck` (TypeScript strict mode) passes.
-- `npm test` passes: 9 test files, 129 tests covering versions, dotenv parsing/writing, launch.json parsing, credential resolution, dependency classification and ordering, environment evaluation, the Admin Center/Automation API client with mocked HTTP responses, deployment sequencing/failures/cleanup with a fake API, and scheduled PTE operation views, update window timing, cancellation readiness, and blocked dependent extensions.
+- `npm test` passes: 10 test files, 150 tests covering versions, dotenv parsing/writing, launch.json parsing, credential resolution, dependency classification and ordering, environment evaluation, the Admin Center/Automation API client with mocked HTTP responses, deployment sequencing/failures/cleanup with a fake API, scheduled PTE operation views, update window timing, cancellation readiness, blocked dependent extensions, deployment step timings, and history recording, version-change detection, normalization, exports, clearing, and the history file store with temporary files.
 - `npm run build` produces `dist/extension.js`, `dist/webview.js`, and `dist/webview.css`.
-- The dashboard was rendered in a static preview harness with demo data and inspected in a browser at 1024 px width: dark theme, light theme, editor-panel layout, sidebar layout, the extension matrix, the dependency inspector, the installed-apps table, theme switching, the **Scheduled installs** tab, the environment update window date/time context, the concrete continue times for update window and next major update schedules, the blocked-dependent callout, the simulated cancel and refresh actions, and the disabled **Waiting** deploy button with its concrete continue time were checked. A mobile-width test of the webview was not performed. The preview harness is not the VS Code webview host, so CSP behavior, VS Code theme variables, and VS Code API calls were not exercised there.
+- The dashboard was rendered in a static preview harness with demo data and inspected in a browser at 1024 px width: dark theme, light theme, editor-panel layout, sidebar layout, the extension matrix, the dependency inspector, the installed-apps table, theme switching, the **Scheduled installs** tab, the environment update window date/time context, the concrete continue times for update window and next major update schedules, the blocked-dependent callout, the simulated cancel and refresh actions, the disabled **Waiting** deploy button with its concrete continue time, and the **History** tab with version changes, expanded run steps and timings, a failed run with its error message, and the simulated export and clear actions were checked. The History tab was also checked in the 390 px sidebar layout without horizontal overflow. A mobile-width test of the webview was not performed. The preview harness is not the VS Code webview host, so CSP behavior, VS Code theme variables, and VS Code API calls were not exercised there.
 - `npm run package` produces `bc-deploy.vsix` with the extension and webview bundles, icons, README, changelog, and license. Installing the VSIX into VS Code was not tested.
 
 Not verified:
 
 - **No live Business Central calls.** There was no tenant, environment, or client secret available. Token acquisition, environment listing, installed-app listing, PTE upload, operation polling, scheduled PTE operations, update window and next update reads, error payloads, and unpublish calls are tested only against mocked responses that follow the documentation. Real behavior, response shapes, permissions, and API version availability can differ.
-- **No VS Code extension-host run.** Activation, the webview view provider, editor panel, CSP in the real webview, SecretStorage, the AL `al.package` command, quick picks, modal dialogs, file watchers, and configuration writes were not exercised in VS Code.
+- **No VS Code extension-host run.** Activation, the webview view provider, editor panel, CSP in the real webview, SecretStorage, the AL `al.package` command, quick picks, modal dialogs, file watchers, configuration writes, the VS Code workspace storage location for deployment history, and the history export save dialog were not exercised in VS Code. The history file store is tested with temporary files in Node only.
 - **Packaging was not tested with a real AL build.** The package discovery logic and `.app` manifest reader are unit-testable but were not part of the test suite, and no real AL project was compiled.
 - **Windows and macOS were not tested.** POSIX file modes are best-effort; the platform-specific path handling in the host modules was not run on those systems.
 
@@ -315,6 +322,7 @@ Known limitations:
 - The built-in packager only works when the AL project is a workspace folder root. Use `bcDeploy.package.command` for nested projects.
 - A deferred scheduled install stops the run at `scheduled`; BC Deploy does not wait for the update window or resume automatically. The **Scheduled installs** tab shows pending operations, the environment's next update window date and time, blocked dependent extensions, when they can continue, and lets you cancel a pending version. After the install runs or after you cancel, sync and deploy again. Cancelling permanently removes the staged `.app` file from environment storage.
 - Update timing comes from the Admin Center API and is displayed in UTC. It is read during environment sync and **Refresh scheduled**. If the API does not return an update window or selected next update, blocked dependents fall back to the schedule name without a date or time.
+- Deployment history is saved in VS Code workspace storage, not in the repository. It keeps the last 50 runs and 500 version changes. Past run logs are not stored; step messages, timings, operation IDs, errors, cleanup results, and error messages are. Installs made outside BC Deploy are detected on the next successful environment sync; the first sync of an environment only saves a baseline and records no changes. Clearing history keeps the installed-version snapshot, so future changes are still detected.
 - A timed-out install is reported as failed. The operation may still finish in Business Central; the UI does not resume polling after the timeout.
 - Unpublishing old versions needs Business Central 25.4 or later and the Automation API; without those, cleanup is reported as a warning.
 - Secret values are held in memory in the extension host and in VS Code SecretStorage or `.env.bcdeploy`; no external vault is integrated.
@@ -326,14 +334,13 @@ Known limitations:
 2. **Live integration tests** against a disposable Business Central sandbox and a test-only service principal, so upload, polling, and unpublish behavior is verified against a real tenant and API version.
 3. **Automate AL packaging for arbitrary workspace layouts** by downloading symbols and invoking the AL compiler through the AL extension's own tooling, instead of depending on `al.package` for workspace-root projects. Add optional `.app` signing.
 4. **Automatic resume for scheduled installs**: detect when a scheduled dependency is installed and continue the remaining plan after the update window or next environment update passes.
-5. **Deployment history and audit trail**: persist recent runs, timings, and installed-version changes per environment, with export for change records.
-6. **Pre/post deployment hooks**: optional commands before upload and after install for smoke tests, telemetry event checks, or notifications to Teams/Slack.
-7. **Cancellable deployments**: pass an `AbortSignal` through token, upload, and poll requests so a running deployment can be stopped from the dashboard.
-8. **Secret providers**: Azure Key Vault, GitHub Codespaces secrets, or 1Password references alongside `.env.bcdeploy` and SecretStorage, plus a reminder when the Entra client secret is close to expiry.
-9. **Smarter dependency resolution**: detect dependencies provided by installed apps that are not discoverable by ID, show a dependency graph, and suggest which missing external apps to install first.
-10. **More host and UI tests**: VS Code extension-host tests for workspace scanning, secret storage, and scaffolding; webview component tests for the matrix, inspector, and deployment panel; and accessibility checks.
-11. **Localization** of the dashboard and command strings, starting with Danish.
-12. **Selective deployment cache**: reuse packages that have not changed since the last run, while still validating app version and manifest identity.
+5. **Pre/post deployment hooks**: optional commands before upload and after install for smoke tests, telemetry event checks, or notifications to Teams/Slack.
+6. **Cancellable deployments**: pass an `AbortSignal` through token, upload, and poll requests so a running deployment can be stopped from the dashboard.
+7. **Secret providers**: Azure Key Vault, GitHub Codespaces secrets, or 1Password references alongside `.env.bcdeploy` and SecretStorage, plus a reminder when the Entra client secret is close to expiry.
+8. **Smarter dependency resolution**: detect dependencies provided by installed apps that are not discoverable by ID, show a dependency graph, and suggest which missing external apps to install first.
+9. **More host and UI tests**: VS Code extension-host tests for workspace scanning, secret storage, and scaffolding; webview component tests for the matrix, inspector, and deployment panel; and accessibility checks.
+10. **Localization** of the dashboard and command strings, starting with Danish.
+11. **Selective deployment cache**: reuse packages that have not changed since the last run, while still validating app version and manifest identity.
 
 ## Development
 

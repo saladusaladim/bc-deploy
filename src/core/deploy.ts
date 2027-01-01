@@ -233,6 +233,7 @@ export async function runDeployment(
       if (['pending', 'packaging', 'packaged', 'uploading', 'waiting'].includes(step.status)) {
         step.status = 'blocked';
         step.message = 'Not deployed because an earlier step did not finish.';
+        step.finishedAt = snapshot.finishedAt ?? nowIso();
       }
     });
   };
@@ -246,6 +247,9 @@ export async function runDeployment(
       if (failedStep && failedStep.status !== 'failed') {
         failedStep.status = 'failed';
         failedStep.message = message;
+      }
+      if (failedStep && !failedStep.finishedAt) {
+        failedStep.finishedAt = snapshot.finishedAt;
       }
     }
     blockOpenSteps(failedIndex);
@@ -345,6 +349,7 @@ export async function runDeployment(
       if (versionState === 'current') {
         step.status = 'skipped';
         step.message = `Version ${app.version} is already installed.`;
+        step.finishedAt = nowIso();
         continue;
       }
       if (versionState === 'ahead') {
@@ -390,6 +395,7 @@ export async function runDeployment(
     const step = steps[index];
     step.status = 'packaging';
     step.message = 'Packaging...';
+    step.startedAt = nowIso();
     emit();
     try {
       const packagePath = await hooks.packageApp(app);
@@ -480,19 +486,22 @@ export async function runDeployment(
     );
 
     if (finalStatus === 'scheduled' && settings.deploymentSchedule !== 'Immediate') {
+      const finished = nowIso();
       const update = buildUpdateInfoView(request.updateInfo, hooks.now());
       const detail = scheduleDetail(settings.deploymentSchedule, update);
       const continueLabel = scheduleContinueLabel(settings.deploymentSchedule, update);
       step.status = 'scheduled';
       step.message = `Scheduled for ${scheduleLabel(settings.deploymentSchedule)}${detail ? ` (${detail})` : ''}. Operation ${uploadOperation.id}.`;
+      step.finishedAt = finished;
+      snapshot.status = 'scheduled';
+      snapshot.finishedAt = finished;
       for (const remaining of active) {
         if (remaining.index > index && ['pending', 'packaged'].includes(steps[remaining.index].status)) {
           steps[remaining.index].status = 'blocked';
           steps[remaining.index].message = `Waiting for ${app.name} to be installed before this extension can deploy. It can continue ${continueLabel}.`;
+          steps[remaining.index].finishedAt = finished;
         }
       }
-      snapshot.status = 'scheduled';
-      snapshot.finishedAt = nowIso();
       addLog(
         `${app.name} is scheduled. Later extensions were not deployed because ${app.name} is not installed yet.`,
       );
@@ -557,8 +566,11 @@ export async function runDeployment(
     }
 
     const installedVersion = finalOperation?.targetAppVersion?.trim() || app.version;
+    const previousVersion = installedNow.get(appKey)?.version?.trim() || undefined;
     step.status = 'succeeded';
     step.message = `Installed ${installedVersion}${uploadOperation.id ? ` (operation ${uploadOperation.id})` : ''}.`;
+    step.previousVersion = previousVersion;
+    step.installedVersion = installedVersion;
     installedNow.set(appKey, {
       appId: app.id,
       name: app.name,
@@ -584,6 +596,7 @@ export async function runDeployment(
       }
       emit();
     }
+    step.finishedAt = nowIso();
   }
 
   snapshot.status = 'succeeded';
