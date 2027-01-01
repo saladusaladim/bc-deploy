@@ -64,6 +64,56 @@ export interface ScheduledPteOperation extends OperationRecord {
   parameters?: Record<string, unknown>;
 }
 
+export interface EnvironmentUpdateWindow {
+  /** Start of the current or next update window, as returned by GET .../settings/upgrade. */
+  preferredStartTimeUtc?: string;
+  /** End of the current or next update window. */
+  preferredEndTimeUtc?: string;
+  /** Wall-clock start (HH:mm) in the environment's time zone. */
+  preferredStartTime?: string;
+  /** Wall-clock end (HH:mm) in the environment's time zone. */
+  preferredEndTime?: string;
+  /** Windows time zone identifier for the update window. */
+  timeZoneId?: string;
+}
+
+export interface EnvironmentNextUpdate {
+  targetVersion?: string;
+  scheduledAtUtc?: string;
+  status?: string;
+  expectedMonth?: number;
+  expectedYear?: number;
+}
+
+export interface EnvironmentUpdateInfo {
+  updateWindow?: EnvironmentUpdateWindow;
+  nextUpdate?: EnvironmentNextUpdate;
+}
+
+export interface UiUpdateWindowView {
+  startUtc: string;
+  endUtc: string;
+  active: boolean;
+  /** For example "1 Jan 2027, 22:00–23:00 UTC" or "open now, ends 1 Jan 2027, 23:00 UTC". */
+  label: string;
+  preferredStartTime?: string;
+  preferredEndTime?: string;
+  timeZoneId?: string;
+}
+
+export interface UiNextUpdateView {
+  targetVersion?: string;
+  atUtc: string;
+  /** For example "15 Jan 2027, 02:00 UTC". */
+  label: string;
+  status?: string;
+}
+
+export interface UiEnvironmentUpdate {
+  window?: UiUpdateWindowView;
+  nextUpdate?: UiNextUpdateView;
+}
+
 export interface ScheduledDependentView {
   appId: string;
   name: string;
@@ -86,6 +136,8 @@ export interface UiScheduledOperation {
   sourceVersion?: string;
   scheduleKind?: string;
   scheduleLabel: string;
+  /** Concrete update window or next update time, when the environment provides one. */
+  scheduleDetail?: string;
   continueLabel: string;
   targetRelease?: string;
   status: string;
@@ -257,6 +309,8 @@ export interface UiEnvironment {
   syncing: boolean;
   syncedAt?: string;
   syncError?: string;
+  updateInfo?: UiEnvironmentUpdate;
+  updateInfoError?: string;
   scheduledOperations: UiScheduledOperation[];
   scheduledLoadedAt?: string;
   scheduledError?: string;

@@ -14,7 +14,7 @@ import {
   type DeploymentHooks,
 } from '../core/deploy';
 import { evaluateAppForEnvironment } from '../core/status';
-import { buildScheduledOperations, scheduledOperationKey, toDeferredSchedule } from '../core/scheduled';
+import { buildScheduledOperations, buildUpdateInfoView, scheduledOperationKey, toDeferredSchedule } from '../core/scheduled';
 import type {
   AppEnvState,
   DashboardState,
@@ -22,6 +22,9 @@ import type {
   DeploymentSchedule,
   DeploymentSnapshot,
   EnvironmentConfig,
+  EnvironmentNextUpdate,
+  EnvironmentUpdateInfo,
+  EnvironmentUpdateWindow,
   HostSettings,
   InstalledApp,
   LocalApp,
@@ -53,6 +56,8 @@ interface EnvRuntime {
   scheduledLoadedAt?: string;
   scheduledError?: string;
   scheduledLoading: boolean;
+  updateInfo?: EnvironmentUpdateInfo;
+  updateInfoError?: string;
 }
 
 interface DashboardSession {
@@ -414,6 +419,8 @@ export class DashboardManager {
     const envs: UiEnvironment[] = [];
     const appViews: Record<string, Record<string, ReturnType<typeof evaluateAppForEnvironment>>> = {};
 
+    const now = Date.now();
+
     const uiApps: UiLocalApp[] = apps.map((app) => ({
       id: app.id,
       name: app.name,
@@ -430,6 +437,7 @@ export class DashboardManager {
       const resolvedType = runtime.envInfo?.type ?? env.environmentType;
       const isProduction = (resolvedType ?? '').trim().toLowerCase() === 'production';
       const installedApps = credentialsReady && runtime.installedApps !== undefined ? runtime.installedApps : undefined;
+      const updateInfo = credentialsReady ? buildUpdateInfoView(runtime.updateInfo, now) : undefined;
 
       envs.push({
         id: env.id,
@@ -451,11 +459,14 @@ export class DashboardManager {
         syncing: runtime.syncing,
         syncedAt: runtime.syncedAt,
         syncError: runtime.syncError,
+        updateInfo,
+        updateInfoError: credentialsReady ? runtime.updateInfoError : undefined,
         scheduledOperations: credentialsReady
           ? buildScheduledOperations({
               operations: runtime.scheduledOperations ?? [],
               localApps: apps,
               installedApps: runtime.installedApps,
+              update: updateInfo,
             })
           : [],
         scheduledLoadedAt: credentialsReady ? runtime.scheduledLoadedAt : undefined,
@@ -502,6 +513,35 @@ export class DashboardManager {
     };
   }
 
+  private applyUpdateInfo(
+    env: EnvironmentConfig,
+    runtime: EnvRuntime,
+    updateWindowResult: PromiseSettledResult<EnvironmentUpdateWindow | undefined>,
+    nextUpdateResult: PromiseSettledResult<EnvironmentNextUpdate | undefined>,
+  ): void {
+    const info: EnvironmentUpdateInfo = {};
+    const errors: string[] = [];
+    if (updateWindowResult.status === 'fulfilled') {
+      info.updateWindow = updateWindowResult.value;
+    } else {
+      info.updateWindow = runtime.updateInfo?.updateWindow;
+      errors.push(`update window: ${firstLine(describeDeploymentError(updateWindowResult.reason))}`);
+    }
+    if (nextUpdateResult.status === 'fulfilled') {
+      info.nextUpdate = nextUpdateResult.value;
+    } else {
+      info.nextUpdate = runtime.updateInfo?.nextUpdate;
+      errors.push(`next update: ${firstLine(describeDeploymentError(nextUpdateResult.reason))}`);
+    }
+    runtime.updateInfo = info.updateWindow || info.nextUpdate ? info : undefined;
+    runtime.updateInfoError = errors.length > 0 ? errors.join('; ') : undefined;
+    if (errors.length > 0) {
+      this.logger.log(
+        `Could not load update timing for ${env.profileName} (${env.environmentName}): ${runtime.updateInfoError}`,
+      );
+    }
+  }
+
   async syncEnv(envId: string, manual = false): Promise<void> {
     await this.ensureLoaded();
     const env = this.findEnv(envId);
@@ -537,11 +577,14 @@ export class DashboardManager {
     const promise = (async (): Promise<void> => {
       try {
         const api = this.createApi(env);
-        const [environmentsResult, appsResult, scheduledResult] = await Promise.allSettled([
-          api.listEnvironments(),
-          api.listInstalledApps(env.environmentName),
-          api.listScheduledPteOperations(env.environmentName),
-        ]);
+        const [environmentsResult, appsResult, scheduledResult, updateWindowResult, nextUpdateResult] =
+          await Promise.allSettled([
+            api.listEnvironments(),
+            api.listInstalledApps(env.environmentName),
+            api.listScheduledPteOperations(env.environmentName),
+            api.getUpdateWindow(env.environmentName),
+            api.getNextEnvironmentUpdate(env.environmentName),
+          ]);
         if (environmentsResult.status === 'rejected') {
           throw environmentsResult.reason;
         }
@@ -567,14 +610,17 @@ export class DashboardManager {
             `Could not read scheduled installs for ${env.profileName} (${env.environmentName}): ${runtime.scheduledError}`,
           );
         }
+        this.applyUpdateInfo(env, runtime, updateWindowResult, nextUpdateResult);
         const scheduledSummary =
           scheduledResult.status === 'fulfilled'
             ? `, ${runtime.scheduledOperations?.length ?? 0} scheduled install(s)`
             : ', scheduled installs unavailable';
+        const updateView = buildUpdateInfoView(runtime.updateInfo);
+        const windowSummary = updateView?.window ? `, update window ${updateView.window.label}` : '';
         this.logger.log(
           `Synced ${env.profileName} (${env.environmentName}): ${apps.length} installed extension(s)${
             info?.version ? `, BC ${info.version}` : ''
-          }${scheduledSummary}.`,
+          }${scheduledSummary}${windowSummary}.`,
         );
       } catch (error) {
         runtime.syncError = describeDeploymentError(error);
@@ -626,7 +672,16 @@ export class DashboardManager {
     const promise = (async (): Promise<void> => {
       try {
         const api = this.createApi(env);
-        const operations = await api.listScheduledPteOperations(env.environmentName);
+        const [operationsResult, updateWindowResult, nextUpdateResult] = await Promise.allSettled([
+          api.listScheduledPteOperations(env.environmentName),
+          api.getUpdateWindow(env.environmentName),
+          api.getNextEnvironmentUpdate(env.environmentName),
+        ]);
+        this.applyUpdateInfo(env, runtime, updateWindowResult, nextUpdateResult);
+        if (operationsResult.status === 'rejected') {
+          throw operationsResult.reason;
+        }
+        const operations = operationsResult.value;
         runtime.scheduledOperations = operations;
         runtime.scheduledLoadedAt = new Date().toISOString();
         runtime.scheduledError = undefined;
@@ -634,11 +689,13 @@ export class DashboardManager {
           `Scheduled installs in ${env.profileName} (${env.environmentName}): ${operations.length} pending operation(s).`,
         );
         if (manual) {
+          const updateView = buildUpdateInfoView(runtime.updateInfo);
+          const windowText = updateView?.window ? ` Next update window: ${updateView.window.label}.` : '';
           this.setNotice(
             'info',
-            operations.length === 0
+            (operations.length === 0
               ? `No scheduled installs are pending in ${env.profileName}.`
-              : `${env.profileName} has ${operations.length} scheduled install${operations.length === 1 ? '' : 's'} pending.`,
+              : `${env.profileName} has ${operations.length} scheduled install${operations.length === 1 ? '' : 's'} pending.`) + windowText,
           );
         }
       } catch (error) {
@@ -979,6 +1036,7 @@ export class DashboardManager {
           envLabel: env.profileName,
           pollIntervalMs: settings.pollIntervalMs,
           pollTimeoutSeconds: settings.pollTimeoutSeconds,
+          updateInfo: this.getRuntime(env).updateInfo,
         },
         api,
         hooks,
@@ -1333,7 +1391,9 @@ export class DashboardManager {
       `Environment: ${env.profileName} (${env.environmentName})`,
       `Extension: ${view.appName}${view.publisher ? ` (${view.publisher})` : ''}`,
       `Version: ${targetVersion}${view.sourceVersion && view.sourceVersion !== targetVersion ? ` (installed: ${view.sourceVersion})` : ''}`,
-      `Schedule: ${view.scheduleLabel}${view.targetRelease ? ` for platform release ${view.targetRelease}` : ''}`,
+      `Schedule: ${view.scheduleLabel}${view.scheduleDetail ? ` (${view.scheduleDetail})` : ''}${
+        view.targetRelease ? ` for platform release ${view.targetRelease}` : ''
+      }`,
     ];
     if (dependentNames.length > 0) {
       details.push(

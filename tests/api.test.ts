@@ -411,6 +411,89 @@ describe('AdminCenterClient PTE upload and polling', () => {
     expect(JSON.parse(String(cancelCall?.body))).toEqual({ targetVersion: '3.0.0.0', scheduleKind: 'UpdateWindow' });
   });
 
+  it('reads the environment update window and next selected update schedule', async () => {
+    const { fetchFn, calls } = mockFetch((call) => {
+      if (call.url === TOKEN_URL) {
+        return tokenResponse();
+      }
+      if (call.url === `${ADMIN_ROOT}/SANDBOX/settings/upgrade`) {
+        return jsonResponse({
+          preferredStartTime: '22:00',
+          preferredEndTime: '23:00',
+          timeZoneId: 'Romance Standard Time',
+          preferredStartTimeUtc: '2027-01-01T22:00:00Z',
+          preferredEndTimeUtc: '2027-01-01T23:00:00Z',
+        });
+      }
+      if (call.url === `${ADMIN_ROOT}/SANDBOX/updates`) {
+        return jsonResponse({
+          value: [
+            {
+              targetVersion: '26.2',
+              available: true,
+              selected: false,
+              scheduleDetails: { selectedDateTime: '2026-12-15T02:00:00Z', updateStatus: 'scheduled' },
+            },
+            {
+              targetVersion: '27.0',
+              available: true,
+              selected: true,
+              scheduleDetails: {
+                selectedDateTime: '2027-01-15T02:00:00Z',
+                updateStatus: 'scheduled',
+                ignoreUpdateWindow: false,
+                rolloutStatus: 'Active',
+              },
+              targetVersionType: 'GA',
+            },
+            {
+              targetVersion: '27.1',
+              available: false,
+              selected: false,
+              expectedAvailability: { month: 4, year: 2027 },
+            },
+          ],
+        });
+      }
+      return undefined;
+    });
+    const client = makeClient(fetchFn);
+    await expect(client.getUpdateWindow('SANDBOX')).resolves.toEqual({
+      preferredStartTimeUtc: '2027-01-01T22:00:00Z',
+      preferredEndTimeUtc: '2027-01-01T23:00:00Z',
+      preferredStartTime: '22:00',
+      preferredEndTime: '23:00',
+      timeZoneId: 'Romance Standard Time',
+    });
+    await expect(client.getNextEnvironmentUpdate('SANDBOX')).resolves.toEqual({
+      targetVersion: '27.0',
+      scheduledAtUtc: '2027-01-15T02:00:00Z',
+      status: 'scheduled',
+      expectedMonth: undefined,
+      expectedYear: undefined,
+    });
+    expect(calls.map((call) => call.url)).toContain(`${ADMIN_ROOT}/SANDBOX/settings/upgrade`);
+    expect(calls.map((call) => call.url)).toContain(`${ADMIN_ROOT}/SANDBOX/updates`);
+  });
+
+  it('returns no update timing when settings are null or no update is selected', async () => {
+    const { fetchFn } = mockFetch((call) => {
+      if (call.url === TOKEN_URL) {
+        return tokenResponse();
+      }
+      if (call.url === `${ADMIN_ROOT}/SANDBOX/settings/upgrade`) {
+        return new Response('null', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (call.url === `${ADMIN_ROOT}/SANDBOX/updates`) {
+        return jsonResponse({ value: [{ targetVersion: '26.2', selected: false }] });
+      }
+      return undefined;
+    });
+    const client = makeClient(fetchFn);
+    await expect(client.getUpdateWindow('SANDBOX')).resolves.toBeUndefined();
+    await expect(client.getNextEnvironmentUpdate('SANDBOX')).resolves.toBeUndefined();
+  });
+
   it('normalizes scheduled PTE operation fields and parameter fallbacks', async () => {
     const { fetchFn } = mockFetch((call) => {
       if (call.url === TOKEN_URL) {

@@ -3,6 +3,8 @@ import type {
   ApiSettings,
   AutomationExtension,
   DeploymentSchedule,
+  EnvironmentNextUpdate,
+  EnvironmentUpdateWindow,
   InstalledApp,
   OperationRecord,
   PteUploadRequest,
@@ -242,6 +244,55 @@ function normalizeAutomationExtension(raw: unknown): AutomationExtension | undef
     version: getStringField(raw, 'version') ?? `${major}.${minor}.${build}.${revision}`,
     isInstalled: asBoolean(getField(raw, 'isInstalled')) ?? false,
     publishedAs: getStringField(raw, 'publishedAs'),
+  };
+}
+
+function normalizeUpdateWindow(raw: unknown): EnvironmentUpdateWindow | undefined {
+  const record = Array.isArray(raw)
+    ? isRecord(raw[0])
+      ? raw[0]
+      : undefined
+    : isRecord(raw) && isRecord(raw.value)
+      ? raw.value
+      : isRecord(raw)
+        ? raw
+        : undefined;
+  if (!record) {
+    return undefined;
+  }
+  const window: EnvironmentUpdateWindow = {
+    preferredStartTimeUtc: getStringField(record, 'preferredStartTimeUtc'),
+    preferredEndTimeUtc: getStringField(record, 'preferredEndTimeUtc'),
+    preferredStartTime: getStringField(record, 'preferredStartTime'),
+    preferredEndTime: getStringField(record, 'preferredEndTime'),
+    timeZoneId: getStringField(record, 'timeZoneId'),
+  };
+  return window.preferredStartTimeUtc || window.preferredEndTimeUtc || window.preferredStartTime || window.timeZoneId
+    ? window
+    : undefined;
+}
+
+function normalizeNextEnvironmentUpdate(raw: unknown): EnvironmentNextUpdate | undefined {
+  const selected = unwrapArray(raw)
+    .filter(isRecord)
+    .find((entry) => asBoolean(getField(entry, 'selected')) === true);
+  if (!selected) {
+    return undefined;
+  }
+  const scheduleDetails = getField(selected, 'scheduleDetails');
+  const schedule = isRecord(scheduleDetails) ? scheduleDetails : undefined;
+  const expectedAvailability = getField(selected, 'expectedAvailability');
+  const expected = isRecord(expectedAvailability) ? expectedAvailability : undefined;
+  const month = expected ? Number(getField(expected, 'month')) : NaN;
+  const year = expected ? Number(getField(expected, 'year')) : NaN;
+  return {
+    targetVersion: getStringField(selected, 'targetVersion'),
+    scheduledAtUtc:
+      (schedule ? getStringField(schedule, 'selectedDateTime') : undefined) ??
+      getStringField(selected, 'selectedDateTime'),
+    status: schedule ? getStringField(schedule, 'updateStatus') : undefined,
+    expectedMonth: Number.isInteger(month) ? month : undefined,
+    expectedYear: Number.isInteger(year) ? year : undefined,
   };
 }
 
@@ -636,6 +687,18 @@ export class AdminCenterClient {
     return unwrapArray(raw)
       .map(normalizeScheduledPteOperation)
       .filter((item): item is ScheduledPteOperation => item !== undefined);
+  }
+
+  /** Update window settings: the current or next occurrence of the environment's update window (Settings API v2.13+). */
+  async getUpdateWindow(environmentName: string): Promise<EnvironmentUpdateWindow | undefined> {
+    const raw = await this.request<unknown>('GET', `${this.environmentPath(environmentName)}/settings/upgrade`);
+    return normalizeUpdateWindow(raw);
+  }
+
+  /** The selected target version and its scheduled date for the environment's next update, if any. */
+  async getNextEnvironmentUpdate(environmentName: string): Promise<EnvironmentNextUpdate | undefined> {
+    const raw = await this.request<unknown>('GET', `${this.environmentPath(environmentName)}/updates`);
+    return normalizeNextEnvironmentUpdate(raw);
   }
 
   async cancelScheduledPteVersion(

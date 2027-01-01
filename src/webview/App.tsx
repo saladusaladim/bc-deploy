@@ -655,6 +655,52 @@ function ScheduledInstallsPanel({
         </button>
       </div>
 
+      {(loaded || env.updateInfo || env.updateInfoError) && (
+        <div className="scheduled-context" role="note">
+          {env.updateInfo?.window ? (
+            <span className="schedule-context-item">
+              <Icon name="clock" size={13} /> Update window: <strong>{env.updateInfo.window.label}</strong>
+              {env.updateInfo.window.timeZoneId && (
+                <span
+                  className="schedule-context-note"
+                  title={`Daily update window ${
+                    env.updateInfo.window.preferredStartTime && env.updateInfo.window.preferredEndTime
+                      ? `${env.updateInfo.window.preferredStartTime}–${env.updateInfo.window.preferredEndTime} `
+                      : ''
+                  }${env.updateInfo.window.timeZoneId}`}
+                >
+                  {' '}
+                  {env.updateInfo.window.preferredStartTime && env.updateInfo.window.preferredEndTime
+                    ? `(${env.updateInfo.window.preferredStartTime}–${env.updateInfo.window.preferredEndTime} ${env.updateInfo.window.timeZoneId})`
+                    : `(${env.updateInfo.window.timeZoneId})`}
+                </span>
+              )}
+            </span>
+          ) : (
+            <span className="schedule-context-item">
+              <Icon name="clock" size={13} /> Update window:{' '}
+              <strong>{env.updateInfoError ? 'timing unavailable' : 'not set for this environment'}</strong>
+            </span>
+          )}
+          {env.updateInfo?.nextUpdate && (
+            <span className="schedule-context-item">
+              Next environment update:{' '}
+              <strong>
+                {env.updateInfo.nextUpdate.label}
+                {env.updateInfo.nextUpdate.targetVersion
+                  ? ` (release ${env.updateInfo.nextUpdate.targetVersion})`
+                  : ''}
+              </strong>
+            </span>
+          )}
+          {env.updateInfoError && (
+            <span className="schedule-context-error" title={env.updateInfoError}>
+              {env.updateInfoError}
+            </span>
+          )}
+        </div>
+      )}
+
       {env.scheduledError && (
         <div className="callout callout-warning scheduled-callout" role="status">
           <Icon name="warning" size={16} />
@@ -753,6 +799,11 @@ function ScheduledInstallsPanel({
                         <span className={`schedule-badge${operation.canCancel ? '' : ' is-locked'}`}>
                           <Icon name="clock" size={12} /> {operation.scheduleLabel}
                         </span>
+                        {operation.scheduleDetail && (
+                          <span className="schedule-when" title={`Runs in ${operation.scheduleDetail}`}>
+                            <Icon name="clock" size={11} /> {operation.scheduleDetail}
+                          </span>
+                        )}
                         {operation.localAppId && <span className="local-match">Workspace app</span>}
                         {operation.status && operation.status !== 'scheduled' && (
                           <span className="state-badge is-busy">{operation.status}</span>
@@ -1833,8 +1884,9 @@ export function App({ state, mode, post }: AppProps): ReactNode {
                           <p>
                             {scheduledBlocker.appName}
                             {scheduledBlocker.targetVersion ? ` ${scheduledBlocker.targetVersion}` : ''} has a pending
-                            scheduled install ({scheduledBlocker.scheduleLabel}). {selectedApp.name} can continue{' '}
-                            {scheduledBlocker.continueLabel}.
+                            scheduled install ({scheduledBlocker.scheduleLabel}
+                            {scheduledBlocker.scheduleDetail ? `: ${scheduledBlocker.scheduleDetail}` : ''}).{' '}
+                            {selectedApp.name} can continue {scheduledBlocker.continueLabel}.
                           </p>
                           <button
                             type="button"

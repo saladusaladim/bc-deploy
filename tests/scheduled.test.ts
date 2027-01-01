@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildScheduledOperations,
+  buildUpdateInfoView,
   findDependentExtensions,
   isPendingScheduledStatus,
+  scheduleContinueLabel,
   scheduleContinuePhrase,
+  scheduleDetail,
   scheduleShortLabel,
   scheduledOperationKey,
   toDeferredSchedule,
@@ -60,6 +63,35 @@ describe('scheduled PTE schedule helpers', () => {
     expect(scheduleContinuePhrase(undefined)).toBe('after the scheduled install finishes');
   });
 
+  it('uses a concrete update window or next update time when provided', () => {
+    const update = buildUpdateInfoView(
+      {
+        updateWindow: {
+          preferredStartTimeUtc: '2027-01-01T22:00:00Z',
+          preferredEndTimeUtc: '2027-01-01T23:00:00Z',
+        },
+        nextUpdate: { targetVersion: '27.0', scheduledAtUtc: '2027-01-15T02:00:00Z' },
+      },
+      Date.parse('2026-12-31T20:00:00Z'),
+    );
+    expect(scheduleDetail('UpdateWindow', update)).toBe('1 Jan 2027, 22:00–23:00 UTC');
+    expect(scheduleContinueLabel('UpdateWindow', update)).toBe(
+      'after the install runs in the next update window (1 Jan 2027, 22:00–23:00 UTC)',
+    );
+    expect(scheduleDetail('NextMajorUpdate', update, '27.0.0.0')).toBe('15 Jan 2027, 02:00 UTC');
+    expect(scheduleContinueLabel('NextMajorUpdate', update, '27.0.0.0')).toBe(
+      'after the install runs in the next major update on 15 Jan 2027, 02:00 UTC',
+    );
+    expect(scheduleDetail('NextMinorUpdate', update, '26.1.0.0')).toBeUndefined();
+    expect(scheduleContinueLabel('NextMinorUpdate', update, '26.1.0.0')).toBe(
+      'after the install runs in the next minor update',
+    );
+    expect(scheduleDetail('UpdateWindow', undefined)).toBeUndefined();
+    expect(scheduleContinueLabel('UpdateWindow', undefined)).toBe(
+      'after the install runs in the next update window',
+    );
+  });
+
   it('detects pending statuses and treats finished statuses as terminal', () => {
     expect(isPendingScheduledStatus('scheduled')).toBe(true);
     expect(isPendingScheduledStatus('Scheduled')).toBe(true);
@@ -110,6 +142,86 @@ describe('findDependentExtensions', () => {
       { appId: 'b', name: 'B', version: '1.0.0.0', depth: 1, requiredVersion: undefined },
       { appId: 'a', name: 'A', version: '1.0.0.0', depth: 2, via: 'B' },
     ]);
+  });
+});
+
+describe('buildUpdateInfoView', () => {
+  const now = Date.parse('2026-12-31T20:00:00Z');
+
+  it('formats a future same-day update window in UTC', () => {
+    const view = buildUpdateInfoView(
+      {
+        updateWindow: {
+          preferredStartTimeUtc: '2027-01-01T22:00:00Z',
+          preferredEndTimeUtc: '2027-01-01T23:00:00Z',
+          preferredStartTime: '22:00',
+          preferredEndTime: '23:00',
+          timeZoneId: 'Romance Standard Time',
+        },
+      },
+      now,
+    );
+    expect(view).toEqual({
+      window: {
+        startUtc: '2027-01-01T22:00:00.000Z',
+        endUtc: '2027-01-01T23:00:00.000Z',
+        active: false,
+        label: '1 Jan 2027, 22:00–23:00 UTC',
+        preferredStartTime: '22:00',
+        preferredEndTime: '23:00',
+        timeZoneId: 'Romance Standard Time',
+      },
+    });
+  });
+
+  it('shows an active window with its end time and drops stale windows', () => {
+    const active = buildUpdateInfoView(
+      {
+        updateWindow: {
+          preferredStartTimeUtc: '2026-12-31T19:00:00Z',
+          preferredEndTimeUtc: '2026-12-31T23:00:00Z',
+        },
+      },
+      now,
+    );
+    expect(active?.window).toMatchObject({
+      active: true,
+      label: 'open now, ends 31 Dec 2026, 23:00 UTC',
+    });
+    expect(
+      buildUpdateInfoView(
+        {
+          updateWindow: {
+            preferredStartTimeUtc: '2026-12-30T22:00:00Z',
+            preferredEndTimeUtc: '2026-12-30T23:00:00Z',
+          },
+        },
+        now,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('formats multi-day windows and next updates, and ignores invalid data', () => {
+    const view = buildUpdateInfoView(
+      {
+        updateWindow: {
+          preferredStartTimeUtc: '2027-01-01T23:30:00Z',
+          preferredEndTimeUtc: '2027-01-02T00:30:00Z',
+        },
+        nextUpdate: { targetVersion: '27.0', scheduledAtUtc: '2027-01-15T02:00:00Z', status: 'scheduled' },
+      },
+      now,
+    );
+    expect(view?.window?.label).toBe('1 Jan 2027, 23:30 UTC – 2 Jan 2027, 00:30 UTC');
+    expect(view?.nextUpdate).toEqual({
+      targetVersion: '27.0',
+      atUtc: '2027-01-15T02:00:00.000Z',
+      label: '15 Jan 2027, 02:00 UTC',
+      status: 'scheduled',
+    });
+    expect(buildUpdateInfoView(undefined, now)).toBeUndefined();
+    expect(buildUpdateInfoView({ updateWindow: { preferredStartTimeUtc: 'not-a-date' } }, now)).toBeUndefined();
+    expect(buildUpdateInfoView({ nextUpdate: { scheduledAtUtc: '2026-12-01T00:00:00Z' } }, now)).toBeUndefined();
   });
 });
 
@@ -209,6 +321,74 @@ describe('buildScheduledOperations', () => {
     expect(views[2].cancelReason).toContain('target version');
     expect(views[3].cancelReason).toContain('Immediate');
     expect(views[4].cancelReason).toContain('UpdateWindow');
+  });
+
+  it('shows concrete continue times from the update window and next update schedule', () => {
+    const now = Date.parse('2026-12-31T20:00:00Z');
+    const windowUpdate = buildUpdateInfoView(
+      {
+        updateWindow: {
+          preferredStartTimeUtc: '2027-01-01T22:00:00Z',
+          preferredEndTimeUtc: '2027-01-01T23:00:00Z',
+        },
+      },
+      now,
+    );
+    const [futureOp] = buildScheduledOperations({
+      operations: [op({ appId: 'core' })],
+      localApps,
+      update: windowUpdate,
+    });
+    expect(futureOp).toMatchObject({
+      scheduleLabel: 'Next update window',
+      scheduleDetail: '1 Jan 2027, 22:00–23:00 UTC',
+      continueLabel: 'after the install runs in the next update window (1 Jan 2027, 22:00–23:00 UTC)',
+    });
+
+    const activeUpdate = buildUpdateInfoView(
+      {
+        updateWindow: {
+          preferredStartTimeUtc: '2026-12-31T19:00:00Z',
+          preferredEndTimeUtc: '2026-12-31T23:00:00Z',
+        },
+      },
+      now,
+    );
+    const [activeOp] = buildScheduledOperations({
+      operations: [op({ appId: 'core' })],
+      localApps,
+      update: activeUpdate,
+    });
+    expect(activeOp).toMatchObject({
+      scheduleDetail: 'open now, ends 31 Dec 2026, 23:00 UTC',
+      continueLabel: 'after the install runs in the current update window (open now, ends 31 Dec 2026, 23:00 UTC)',
+    });
+
+    const nextUpdate = buildUpdateInfoView(
+      { nextUpdate: { targetVersion: '27.0', scheduledAtUtc: '2027-01-15T02:00:00Z' } },
+      now,
+    );
+    const [majorOp, minorOp, majorWithoutRelease] = buildScheduledOperations({
+      operations: [
+        op({ id: 'major', appId: 'external', scheduleKind: 'NextMajorUpdate', targetRelease: '27.0.0.0' }),
+        op({ id: 'minor', appId: 'external-2', scheduleKind: 'NextMinorUpdate', targetRelease: '26.1.0.0' }),
+        op({ id: 'major-no-release', appId: 'external-3', scheduleKind: 'NextMajorUpdate' }),
+      ],
+      localApps,
+      update: nextUpdate,
+    });
+    expect(majorOp).toMatchObject({
+      scheduleDetail: '15 Jan 2027, 02:00 UTC',
+      continueLabel: 'after the install runs in the next major update on 15 Jan 2027, 02:00 UTC',
+    });
+    expect(minorOp).toMatchObject({
+      scheduleDetail: undefined,
+      continueLabel: 'after the install runs in the next minor update',
+    });
+    expect(majorWithoutRelease).toMatchObject({
+      scheduleDetail: '15 Jan 2027, 02:00 UTC (release 27.0)',
+      continueLabel: 'after the install runs in the next major update on 15 Jan 2027, 02:00 UTC',
+    });
   });
 
   it('builds stable keys from app, version, schedule, and operation id', () => {

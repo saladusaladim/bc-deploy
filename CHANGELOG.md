@@ -5,6 +5,7 @@
 - Dashboard **Scheduled installs** tab: lists pending scheduled PTE operations for the selected environment, shows blocked dependent workspace extensions (direct and indirect) and when they can continue, supports manual refresh, and cancels pending versions through the Admin Center API after a confirmation dialog.
 - Scheduled operations load with each environment sync. Environment cards and tabs show pending counts, blocked deployment steps and the dependent inspector show when deployment can continue, and **Deploy** is disabled for a blocked dependent while local dependencies are included automatically.
 - Scheduled PTE response normalization reads `parameters` fallbacks for app ID, source and target versions, schedule kind, name, publisher, target release, sync mode, language ID, and country code.
+- Scheduled installs show the environment's actual update window date and time from `GET .../settings/upgrade`, plus the selected next environment update from `GET .../updates`. Blocked dependents, the inspector wait callout, disabled **Deploy** tooltip, scheduled deployment steps, and the cancel dialog show a concrete continue time when the environment provides one instead of only the schedule name. Times are displayed in UTC; the dashboard falls back to the schedule name when the API returns no timing.
 
 ## 0.1.0
 

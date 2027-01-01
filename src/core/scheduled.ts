@@ -1,15 +1,140 @@
 import { normalizeAppId } from './dependencies';
 import type {
   DeferredDeploymentSchedule,
+  EnvironmentUpdateInfo,
   InstalledApp,
   LocalApp,
   ScheduledDependentView,
   ScheduledPteOperation,
+  UiEnvironmentUpdate,
+  UiNextUpdateView,
   UiScheduledOperation,
 } from './types';
 
 const PENDING_STATUSES = new Set(['scheduled', 'pending', 'queued', 'running', 'inprogress', 'in progress']);
 const MAX_DEPENDENT_DEPTH = 20;
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+function parseTimestamp(value: string | undefined): number | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function formatUtcDate(ms: number): string {
+  const date = new Date(ms);
+  return `${date.getUTCDate()} ${MONTH_NAMES[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+}
+
+function formatUtcDateTime(ms: number): string {
+  const date = new Date(ms);
+  const seconds = date.getUTCSeconds();
+  const time = `${pad2(date.getUTCHours())}:${pad2(date.getUTCMinutes())}${seconds ? `:${pad2(seconds)}` : ''}`;
+  return `${formatUtcDate(ms)}, ${time} UTC`;
+}
+
+function sameUtcDay(left: number, right: number): boolean {
+  const a = new Date(left);
+  const b = new Date(right);
+  return (
+    a.getUTCFullYear() === b.getUTCFullYear() &&
+    a.getUTCMonth() === b.getUTCMonth() &&
+    a.getUTCDate() === b.getUTCDate()
+  );
+}
+
+function formatUtcWindow(startMs: number, endMs: number): string {
+  if (sameUtcDay(startMs, endMs)) {
+    const start = new Date(startMs);
+    const end = new Date(endMs);
+    return `${formatUtcDate(startMs)}, ${pad2(start.getUTCHours())}:${pad2(start.getUTCMinutes())}–${pad2(end.getUTCHours())}:${pad2(end.getUTCMinutes())} UTC`;
+  }
+  return `${formatUtcDateTime(startMs)} – ${formatUtcDateTime(endMs)}`;
+}
+
+/**
+ * Builds display labels for the environment's update window and next environment update. Past timestamps are dropped
+ * so the dashboard never shows a stale window as the next one.
+ */
+export function buildUpdateInfoView(
+  info: EnvironmentUpdateInfo | undefined,
+  nowMs: number = Date.now(),
+): UiEnvironmentUpdate | undefined {
+  if (!info) {
+    return undefined;
+  }
+  const view: UiEnvironmentUpdate = {};
+
+  const startMs = parseTimestamp(info.updateWindow?.preferredStartTimeUtc);
+  const endMs = parseTimestamp(info.updateWindow?.preferredEndTimeUtc);
+  if (startMs !== undefined && endMs !== undefined && endMs > startMs && endMs > nowMs) {
+    const active = startMs <= nowMs;
+    view.window = {
+      startUtc: new Date(startMs).toISOString(),
+      endUtc: new Date(endMs).toISOString(),
+      active,
+      label: active ? `open now, ends ${formatUtcDateTime(endMs)}` : formatUtcWindow(startMs, endMs),
+      preferredStartTime: info.updateWindow?.preferredStartTime,
+      preferredEndTime: info.updateWindow?.preferredEndTime,
+      timeZoneId: info.updateWindow?.timeZoneId,
+    };
+  }
+
+  const atMs = parseTimestamp(info.nextUpdate?.scheduledAtUtc);
+  if (atMs !== undefined && atMs > nowMs) {
+    view.nextUpdate = {
+      targetVersion: info.nextUpdate?.targetVersion?.trim() || undefined,
+      atUtc: new Date(atMs).toISOString(),
+      label: formatUtcDateTime(atMs),
+      status: info.nextUpdate?.status?.trim() || undefined,
+    };
+  }
+
+  return view.window || view.nextUpdate ? view : undefined;
+}
+
+function releaseMatches(targetRelease: string | undefined, targetVersion: string | undefined): boolean {
+  if (!targetRelease) {
+    return true;
+  }
+  const release = targetRelease.match(/\d+/g);
+  const version = targetVersion?.match(/\d+/g);
+  if (!release || !version || release.length < 2 || version.length < 2) {
+    return false;
+  }
+  return Number(release[0]) === Number(version[0]) && Number(release[1]) === Number(version[1]);
+}
+
+function nextUpdateDetail(next: UiNextUpdateView, targetRelease?: string): string {
+  return next.targetVersion && !targetRelease ? `${next.label} (release ${next.targetVersion})` : next.label;
+}
+
+/** Concrete time label for the operation's update window or next update, when it is known. */
+export function scheduleDetail(
+  scheduleKind: string | undefined,
+  update: UiEnvironmentUpdate | undefined,
+  targetRelease?: string,
+): string | undefined {
+  const deferred = toDeferredSchedule(scheduleKind);
+  if (deferred === 'UpdateWindow' && update?.window) {
+    return update.window.label;
+  }
+  if (
+    (deferred === 'NextMinorUpdate' || deferred === 'NextMajorUpdate') &&
+    update?.nextUpdate &&
+    releaseMatches(targetRelease, update.nextUpdate.targetVersion)
+  ) {
+    return nextUpdateDetail(update.nextUpdate, targetRelease);
+  }
+  return undefined;
+}
 
 /** Maps an API scheduleKind value to a cancellable deferred schedule. Returns undefined for Immediate or unknown values. */
 export function toDeferredSchedule(value: string | undefined): DeferredDeploymentSchedule | undefined {
@@ -59,6 +184,30 @@ export function scheduleContinuePhrase(scheduleKind: string | undefined): string
     return 'after the install finishes';
   }
   return 'after the scheduled install finishes';
+}
+
+/** Phrase that completes "These extensions can continue ...", including a concrete time when the environment provides one. */
+export function scheduleContinueLabel(
+  scheduleKind: string | undefined,
+  update?: UiEnvironmentUpdate,
+  targetRelease?: string,
+): string {
+  const deferred = toDeferredSchedule(scheduleKind);
+  if (deferred === 'UpdateWindow' && update?.window) {
+    const window = update.window;
+    return window.active
+      ? `after the install runs in the current update window (${window.label})`
+      : `after the install runs in the next update window (${window.label})`;
+  }
+  if (
+    (deferred === 'NextMinorUpdate' || deferred === 'NextMajorUpdate') &&
+    update?.nextUpdate &&
+    releaseMatches(targetRelease, update.nextUpdate.targetVersion)
+  ) {
+    const noun = deferred === 'NextMinorUpdate' ? 'next minor update' : 'next major update';
+    return `after the install runs in the ${noun} on ${update.nextUpdate.label}`;
+  }
+  return scheduleContinuePhrase(scheduleKind);
 }
 
 /** True when a scheduled operation has not reached a terminal state yet. */
@@ -160,6 +309,7 @@ export interface BuildScheduledOptions {
   operations: readonly ScheduledPteOperation[];
   localApps: readonly LocalApp[];
   installedApps?: readonly InstalledApp[];
+  update?: UiEnvironmentUpdate;
 }
 
 /**
@@ -222,7 +372,8 @@ export function buildScheduledOperations(options: BuildScheduledOptions): UiSche
       sourceVersion,
       scheduleKind: operation.scheduleKind,
       scheduleLabel: scheduleShortLabel(operation.scheduleKind),
-      continueLabel: scheduleContinuePhrase(operation.scheduleKind),
+      scheduleDetail: scheduleDetail(operation.scheduleKind, options.update, operation.targetRelease),
+      continueLabel: scheduleContinueLabel(operation.scheduleKind, options.update, operation.targetRelease),
       targetRelease: operation.targetRelease?.trim() || undefined,
       status: operation.status,
       createdOn: operation.createdOn,

@@ -562,6 +562,32 @@ describe('runDeployment scheduled installs', () => {
     expect(result.logs.join('\n')).toContain('Later extensions were not deployed');
   });
 
+  it('shows the next update window time in scheduled step messages when it is known', async () => {
+    const api = new FakeApi();
+    api.queue('lib', { id: 'op-lib', status: 'Scheduled' });
+    const { hooks } = makeHooks();
+
+    const result = await runDeployment(
+      request([main], [main, lib], {
+        settings: makeSettings({ deploymentSchedule: 'UpdateWindow' }),
+        updateInfo: {
+          updateWindow: {
+            preferredStartTimeUtc: '2026-03-01T22:00:00Z',
+            preferredEndTimeUtc: '2026-03-01T23:00:00Z',
+          },
+        },
+      }),
+      api,
+      hooks,
+    );
+
+    expect(result.status).toBe('scheduled');
+    expect(result.steps[0].message).toContain('next update window (1 Mar 2026, 22:00–23:00 UTC)');
+    expect(result.steps[1].message).toContain(
+      'after the install runs in the next update window (1 Mar 2026, 22:00–23:00 UTC)',
+    );
+  });
+
   it('still requires credentials-independent preflight and does not schedule new extensions with future schedules', async () => {
     const api = new FakeApi();
     api.installed = [installed('main', 'Main', '1.0.0.0')]; // Root is installed, but Lib is not.

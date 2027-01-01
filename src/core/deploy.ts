@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { ApiError, MAX_PTE_SIZE_BYTES } from './api';
 import { analyzeAppDependencies, findInstalledApp, normalizeAppId, orderLocalApps } from './dependencies';
-import { scheduleContinuePhrase } from './scheduled';
+import { buildUpdateInfoView, scheduleContinueLabel, scheduleDetail } from './scheduled';
 import { getVersionState } from './status';
 import type {
   AutomationExtension,
@@ -9,6 +9,7 @@ import type {
   DeploymentSnapshot,
   DeploymentStep,
   EnvironmentConfig,
+  EnvironmentUpdateInfo,
   InstalledApp,
   LocalApp,
   OperationRecord,
@@ -42,6 +43,8 @@ export interface DeploymentRequest {
   envLabel?: string;
   pollIntervalMs?: number;
   pollTimeoutSeconds?: number;
+  /** Last known environment update window / next update, used for concrete scheduled-install messages. */
+  updateInfo?: EnvironmentUpdateInfo;
 }
 
 export interface CleanupResult {
@@ -477,12 +480,15 @@ export async function runDeployment(
     );
 
     if (finalStatus === 'scheduled' && settings.deploymentSchedule !== 'Immediate') {
+      const update = buildUpdateInfoView(request.updateInfo, hooks.now());
+      const detail = scheduleDetail(settings.deploymentSchedule, update);
+      const continueLabel = scheduleContinueLabel(settings.deploymentSchedule, update);
       step.status = 'scheduled';
-      step.message = `Scheduled for ${scheduleLabel(settings.deploymentSchedule)}. Operation ${uploadOperation.id}.`;
+      step.message = `Scheduled for ${scheduleLabel(settings.deploymentSchedule)}${detail ? ` (${detail})` : ''}. Operation ${uploadOperation.id}.`;
       for (const remaining of active) {
         if (remaining.index > index && ['pending', 'packaged'].includes(steps[remaining.index].status)) {
           steps[remaining.index].status = 'blocked';
-          steps[remaining.index].message = `Waiting for ${app.name} to be installed before this extension can deploy. It can continue ${scheduleContinuePhrase(settings.deploymentSchedule)}.`;
+          steps[remaining.index].message = `Waiting for ${app.name} to be installed before this extension can deploy. It can continue ${continueLabel}.`;
         }
       }
       snapshot.status = 'scheduled';

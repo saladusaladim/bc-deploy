@@ -1,9 +1,12 @@
-import { buildScheduledOperations } from '../core/scheduled';
+import { buildScheduledOperations, buildUpdateInfoView } from '../core/scheduled';
 import { evaluateAppForEnvironment } from '../core/status';
 import type {
   AppEnvView,
   DashboardState,
   DeploymentSnapshot,
+  EnvironmentNextUpdate,
+  EnvironmentUpdateInfo,
+  EnvironmentUpdateWindow,
   InstalledApp,
   LocalApp,
   ScheduledPteOperation,
@@ -102,7 +105,12 @@ const globalApps: InstalledApp[] = [
 
 type DemoEnvironmentBase = Omit<
   UiEnvironment,
-  'scheduledOperations' | 'scheduledLoadedAt' | 'scheduledError' | 'scheduledLoading'
+  | 'scheduledOperations'
+  | 'scheduledLoadedAt'
+  | 'scheduledError'
+  | 'scheduledLoading'
+  | 'updateInfo'
+  | 'updateInfoError'
 >;
 
 const baseEnvs: DemoEnvironmentBase[] = [
@@ -222,16 +230,55 @@ const scheduledRaw: Record<string, ScheduledPteOperation[]> = {
   ],
 };
 
-const envs: UiEnvironment[] = baseEnvs.map((env) => ({
-  ...env,
-  scheduledOperations: buildScheduledOperations({
-    operations: scheduledRaw[env.id] ?? [],
-    localApps,
-    installedApps: env.installedApps,
-  }),
-  scheduledLoadedAt: scheduledRaw[env.id] ? env.syncedAt : undefined,
-  scheduledLoading: false,
-}));
+function nextDemoWindow(nowMs: number, startHour: number, endHour: number, timeZoneId: string): EnvironmentUpdateWindow {
+  const dayStart = new Date(nowMs);
+  dayStart.setUTCHours(0, 0, 0, 0);
+  let start = dayStart.getTime() + startHour * 3_600_000;
+  // Keep the demo window in the future so the screenshot always shows a concrete next date and time.
+  if (start <= nowMs + 3_600_000) {
+    start += 24 * 3_600_000;
+  }
+  const end = start + (endHour - startHour) * 3_600_000;
+  return {
+    preferredStartTimeUtc: new Date(start).toISOString(),
+    preferredEndTimeUtc: new Date(end).toISOString(),
+    preferredStartTime: `${String(startHour).padStart(2, '0')}:00`,
+    preferredEndTime: `${String(endHour).padStart(2, '0')}:00`,
+    timeZoneId,
+  };
+}
+
+function demoNextUpdate(nowMs: number): EnvironmentNextUpdate {
+  const dayStart = new Date(nowMs);
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const at = dayStart.getTime() + 14 * 86_400_000 + 2 * 3_600_000;
+  return { targetVersion: '27.0', scheduledAtUtc: new Date(at).toISOString(), status: 'scheduled' };
+}
+
+const demoUpdateInfo: Record<string, EnvironmentUpdateInfo> = {
+  'env-dk': { updateWindow: nextDemoWindow(now, 22, 23, 'Romance Standard Time') },
+  'env-us': {
+    updateWindow: nextDemoWindow(now, 7, 8, 'Pacific Standard Time'),
+    nextUpdate: demoNextUpdate(now),
+  },
+};
+
+const envs: UiEnvironment[] = baseEnvs.map((env) => {
+  const updateInfo = buildUpdateInfoView(demoUpdateInfo[env.id], now);
+  return {
+    ...env,
+    updateInfo,
+    updateInfoError: undefined,
+    scheduledOperations: buildScheduledOperations({
+      operations: scheduledRaw[env.id] ?? [],
+      localApps,
+      installedApps: env.installedApps,
+      update: updateInfo,
+    }),
+    scheduledLoadedAt: scheduledRaw[env.id] ? env.syncedAt : undefined,
+    scheduledLoading: false,
+  };
+});
 
 const appViews: Record<string, Record<string, AppEnvView>> = {};
 for (const env of envs) {
