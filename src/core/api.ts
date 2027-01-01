@@ -250,12 +250,22 @@ function normalizeScheduledPteOperation(raw: unknown): ScheduledPteOperation | u
     return undefined;
   }
   const operation = normalizeOperation(raw);
-  const appId = getStringField(raw, 'appId') ?? '';
   const parameters = getField(raw, 'parameters');
+  const params = isRecord(parameters) ? parameters : undefined;
+  const paramString = (...names: string[]): string | undefined => (params ? getStringField(params, ...names) : undefined);
   return {
     ...operation,
-    appId,
-    parameters: isRecord(parameters) ? parameters : undefined,
+    appId: getStringField(raw, 'appId') ?? paramString('appId') ?? '',
+    scheduleKind: operation.scheduleKind ?? paramString('scheduleKind', 'deploymentSchedule'),
+    sourceAppVersion: operation.sourceAppVersion ?? paramString('sourceAppVersion', 'sourceVersion'),
+    targetAppVersion: operation.targetAppVersion ?? paramString('targetAppVersion', 'targetVersion'),
+    name: getStringField(raw, 'name') ?? paramString('name', 'displayName'),
+    publisher: getStringField(raw, 'publisher') ?? paramString('publisher'),
+    targetRelease: getStringField(raw, 'targetRelease') ?? paramString('targetRelease'),
+    syncMode: getStringField(raw, 'syncMode') ?? paramString('syncMode'),
+    languageId: getStringField(raw, 'languageId') ?? paramString('languageId'),
+    countryCode: getStringField(raw, 'countryCode') ?? paramString('countryCode'),
+    parameters: params,
   };
 }
 

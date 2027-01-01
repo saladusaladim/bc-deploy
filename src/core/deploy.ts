@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { ApiError, MAX_PTE_SIZE_BYTES } from './api';
 import { analyzeAppDependencies, findInstalledApp, normalizeAppId, orderLocalApps } from './dependencies';
+import { scheduleContinuePhrase } from './scheduled';
 import { getVersionState } from './status';
 import type {
   AutomationExtension,
@@ -481,7 +482,7 @@ export async function runDeployment(
       for (const remaining of active) {
         if (remaining.index > index && ['pending', 'packaged'].includes(steps[remaining.index].status)) {
           steps[remaining.index].status = 'blocked';
-          steps[remaining.index].message = `Waiting for ${app.name} to be installed before this extension can deploy.`;
+          steps[remaining.index].message = `Waiting for ${app.name} to be installed before this extension can deploy. It can continue ${scheduleContinuePhrase(settings.deploymentSchedule)}.`;
         }
       }
       snapshot.status = 'scheduled';

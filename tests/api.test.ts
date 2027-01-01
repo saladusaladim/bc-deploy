@@ -410,6 +410,58 @@ describe('AdminCenterClient PTE upload and polling', () => {
     expect(cancelCall?.headers['Content-Type']).toBe('application/json');
     expect(JSON.parse(String(cancelCall?.body))).toEqual({ targetVersion: '3.0.0.0', scheduleKind: 'UpdateWindow' });
   });
+
+  it('normalizes scheduled PTE operation fields and parameter fallbacks', async () => {
+    const { fetchFn } = mockFetch((call) => {
+      if (call.url === TOKEN_URL) {
+        return tokenResponse();
+      }
+      if (call.url === `${ADMIN_ROOT}/SANDBOX/apps/scheduledPteOperations`) {
+        return jsonResponse({
+          value: [
+            {
+              id: 'op-11',
+              status: 'Scheduled',
+              createdOn: '2026-12-31T10:00:00Z',
+              createdBy: 'app-principal-1',
+              parameters: {
+                appId: 'app-11',
+                targetAppVersion: '4.0.0.0',
+                sourceAppVersion: '3.0.0.0',
+                scheduleKind: 'NextMajorUpdate',
+                name: 'Contoso Reporting',
+                publisher: 'Contoso',
+                targetRelease: '29.0.0.0',
+                syncMode: 'Add',
+                languageId: 'en-US',
+                countryCode: 'US',
+              },
+            },
+          ],
+        });
+      }
+      return undefined;
+    });
+    const client = makeClient(fetchFn);
+    const [operation] = await client.listScheduledPteOperations('SANDBOX');
+    expect(operation).toMatchObject({
+      id: 'op-11',
+      appId: 'app-11',
+      status: 'scheduled',
+      scheduleKind: 'NextMajorUpdate',
+      targetAppVersion: '4.0.0.0',
+      sourceAppVersion: '3.0.0.0',
+      name: 'Contoso Reporting',
+      publisher: 'Contoso',
+      targetRelease: '29.0.0.0',
+      syncMode: 'Add',
+      languageId: 'en-US',
+      countryCode: 'US',
+      createdOn: '2026-12-31T10:00:00Z',
+      createdBy: 'app-principal-1',
+    });
+    expect(operation.parameters).toMatchObject({ targetRelease: '29.0.0.0' });
+  });
 });
 
 describe('AdminCenterClient errors and retries', () => {

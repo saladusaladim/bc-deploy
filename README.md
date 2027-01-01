@@ -13,6 +13,8 @@ Package and deploy Business Central per-tenant extensions (PTEs) from VS Code. B
 
 ![Installed apps in an environment](docs/screenshots/light-installed.png)
 
+![Scheduled installs with blocked dependent extensions](docs/screenshots/light-scheduled.png)
+
 ![BC Deploy in the activity bar sidebar](docs/screenshots/light-sidebar.png)
 
 </details>
@@ -27,6 +29,7 @@ Package and deploy Business Central per-tenant extensions (PTEs) from VS Code. B
 - **Dependency-ordered, asynchronous deployment**: local dependencies are included automatically, all needed `.app` files are packaged first, and each extension is uploaded and polled to completion before the next one starts.
 - **Version checks**: apps already at the installed version are skipped; a newer installed version blocks deployment unless downgrades are allowed. Version increments are always manual.
 - **Optional cleanup**: after a successful install, unpublish older versions of the same PTE that are no longer installed (off by default).
+- **Scheduled installs**: list pending scheduled PTE operations for each environment, see which workspace extensions wait for them and when they can continue, and cancel pending versions through the Admin Center API.
 - **Dark and light themes**: the dashboard uses VS Code theme CSS variables, so it follows the active color theme.
 - **Safe by default**: workspace trust is required to package, deploy, or change settings; EULA terms are confirmed before a deployment; client secrets in logs are redacted.
 
@@ -148,7 +151,8 @@ Requirements for a successful sync: complete credentials, an environment name th
   - **Not installed** — the app is not in the environment yet.
   - **Env newer** — the installed version is newer than the local version (blocked unless downgrades are allowed).
   - **Blocked** — a blocker exists; select the cell to read the details.
-- **Environment detail**: workspace apps and installed apps tabs, version comparison, blockers and warnings, dependency list, deployment plan with roles (`requested` / `dependency`), quick actions **app.json**, **Bump version**, **Deploy**, and **Unpublish old versions now**.
+- **Environment detail**: workspace apps, installed apps, and scheduled installs tabs, version comparison, blockers and warnings, dependency list, deployment plan with roles (`requested` / `dependency`), quick actions **app.json**, **Bump version**, **Deploy**, and **Unpublish old versions now**.
+- **Scheduled installs**: lists pending PTE operations for the selected environment from `GET .../apps/scheduledPteOperations`: extension, target version, schedule, platform release when returned, creation time, and operation ID. Each row shows the workspace extensions that depend on the scheduled app, directly or through another workspace app, and says when they can continue (for example, after the install runs in the next update window, next minor update, or next major update). The inspector for a blocked dependent shows the same wait, and **Deploy** is disabled while local dependencies are included automatically. Use **Refresh scheduled** to reload the list and **Cancel scheduled install** to cancel a pending version after a confirmation dialog. Environment cards and tabs show the number of pending scheduled installs.
 - **Deployment progress**: the latest run stays visible with every step's status, operation ID, error message, cleanup result, and a collapsible run log.
 - **Settings**: toggles for version checks, old-version cleanup, external dependency auto-install, and EULA acceptance, plus schedule and schema sync mode selectors. These write to VS Code settings for the workspace.
 
@@ -204,7 +208,7 @@ Dependencies come from `dependencies` in each `app.json`.
 Deployment schedules:
 
 - **Immediate**: upload, wait for the install to finish, then continue.
-- **UpdateWindow**: allowed for new and existing extensions. Because the install is deferred, the upload response has status `scheduled`; the run stops with status **scheduled** and dependent extensions remain blocked until the extension is actually installed.
+- **UpdateWindow**: allowed for new and existing extensions. Because the install is deferred, the upload response has status `scheduled`; the run stops with status **scheduled** and dependent extensions remain blocked until the extension is actually installed. The **Scheduled installs** tab shows the pending operation, when blocked dependents can continue, and lets you cancel the scheduled version.
 - **NextMinorUpdate** and **NextMajorUpdate**: only valid for extensions that are already installed. New extensions are blocked in preflight.
 
 ### Unpublishing old versions
@@ -234,7 +238,7 @@ Installed apps, newer versions, and Global/Marketplace/DEV entries are never unp
 | BC Deploy: Set Up Workspace... | `bcDeploy.scaffoldWorkspace` | Creates sample `launch.json`, `.env.bcdeploy.example`, and `.gitignore` entry; opens `launch.json`. |
 | BC Deploy: Show Log | `bcDeploy.showLog` | Shows the **BC Deploy** output channel. |
 
-Deploy, package, secret storage, and workspace setup require a trusted workspace. Deployment also requires another deployment not to be running.
+Deploy, package, secret storage, workspace setup, and cancelling scheduled installs require a trusted workspace. Deployment also requires another deployment not to be running.
 
 ## Settings
 
@@ -271,7 +275,7 @@ These are the endpoints BC Deploy calls. They are based on the public Microsoft 
 - **List installed apps**: `GET {baseUrl}/admin/{adminCenterVersion}/applications/BusinessCentral/environments/{environmentName}/apps`.
 - **Upload PTE**: `POST .../environments/{environmentName}/apps/pteInstall` as `multipart/form-data`.
 - **Poll operation**: `GET .../environments/{environmentName}/apps/{appId}/operations/{operationId}`.
-- **Scheduled PTE operations**: `GET .../apps/scheduledPteOperations` and `POST .../apps/{appId}/removeScheduledPteVersion` exist in the API client, but the dashboard does not call them yet.
+- **Scheduled PTE operations**: `GET .../environments/{environmentName}/apps/scheduledPteOperations` lists pending PTE operations (status `scheduled`, `scheduleKind`, source and target versions, and a `parameters` snapshot with name, publisher, target release, sync mode, language ID, and country code). `POST .../apps/{appId}/removeScheduledPteVersion` with `{ targetVersion, scheduleKind }` cancels one pending version and permanently removes its staged `.app` file from environment storage. The dashboard loads scheduled operations with each environment sync and on demand through **Refresh scheduled**. The app ID, versions, schedule kind, and metadata fields are also read from `parameters` when the top-level field is missing.
 - **Automation API**: company ID `GET {baseUrl}/v2.0/{tenantId}/{environmentName}/api/microsoft/automation/{automationVersion}/companies`, extensions list with `@odata.nextLink` paging, and unpublish `POST .../companies({companyId})/extensions({packageId})/Microsoft.NAV.unpublish`.
 - **Errors**: API errors include HTTP status, API code, and hints for 401/403/404. Dependency requirement lists in error payloads are extracted and shown in the deployment log and error message.
 - **Transient failures**: GET requests are retried up to three times on 429/502/503/504, honoring `Retry-After` (capped at 30 seconds). POST requests are not retried automatically.
@@ -280,7 +284,7 @@ All API calls use Node's built-in `fetch`, `FormData`, and `Blob`; no HTTP libra
 
 ## Security
 
-- Workspace Trust is required for deployment, packaging, and workspace setup.
+- Workspace Trust is required for deployment, packaging, workspace setup, and cancelling scheduled installs. Cancelling asks for confirmation in a modal dialog.
 - Client secrets are resolved only in the extension host. Dashboard state contains `hasClientSecret` and the secret source, not the value.
 - The output channel redacts `client_secret=...`, `"client_secret": "..."`, and `Bearer ...` patterns. Request bodies and tokens are never logged.
 - `.env.bcdeploy` is created or updated with mode `0600` where supported and added to `.gitignore`.
@@ -289,12 +293,12 @@ All API calls use Node's built-in `fetch`, `FormData`, and `Blob`; no HTTP libra
 
 ## Status, verified behaviour, and limitations
 
-Checked locally on 2026-12-31:
+Checked locally on 2027-01-01:
 
 - `npm run typecheck` (TypeScript strict mode) passes.
-- `npm test` passes: 8 test files, 109 tests covering versions, dotenv parsing/writing, launch.json parsing, credential resolution, dependency classification and ordering, environment evaluation, the Admin Center/Automation API client with mocked HTTP responses, and deployment sequencing/failures/cleanup with a fake API.
+- `npm test` passes: 9 test files, 121 tests covering versions, dotenv parsing/writing, launch.json parsing, credential resolution, dependency classification and ordering, environment evaluation, the Admin Center/Automation API client with mocked HTTP responses, deployment sequencing/failures/cleanup with a fake API, and scheduled PTE operation views, cancellation readiness, and blocked dependent extensions.
 - `npm run build` produces `dist/extension.js`, `dist/webview.js`, and `dist/webview.css`.
-- The dashboard was rendered in a static preview harness with demo data and inspected in a browser at 1024 px width: dark theme, light theme, editor-panel layout, sidebar layout, the extension matrix, the dependency inspector, the installed-apps table, and theme switching were checked. A mobile-width test of the webview was not performed. The preview harness is not the VS Code webview host, so CSP behavior, VS Code theme variables, and VS Code API calls were not exercised there.
+- The dashboard was rendered in a static preview harness with demo data and inspected in a browser at 1024 px width: dark theme, light theme, editor-panel layout, sidebar layout, the extension matrix, the dependency inspector, the installed-apps table, theme switching, the **Scheduled installs** tab, the blocked-dependent callout, the simulated cancel and refresh actions, and the disabled **Waiting** deploy button for a blocked dependent were checked. A mobile-width test of the webview was not performed. The preview harness is not the VS Code webview host, so CSP behavior, VS Code theme variables, and VS Code API calls were not exercised there.
 - `npm run package` produces `bc-deploy.vsix` with the extension and webview bundles, icons, README, changelog, and license. Installing the VSIX into VS Code was not tested.
 
 Not verified:
@@ -307,7 +311,7 @@ Not verified:
 Known limitations:
 
 - The built-in packager only works when the AL project is a workspace folder root. Use `bcDeploy.package.command` for nested projects.
-- A deferred scheduled install stops the run at `scheduled`; BC Deploy does not wait for the update window or resume automatically. Sync and deploy again once the dependency is installed.
+- A deferred scheduled install stops the run at `scheduled`; BC Deploy does not wait for the update window or resume automatically. The **Scheduled installs** tab shows pending operations, blocked dependent extensions, when they can continue, and lets you cancel a pending version. After the install runs or after you cancel, sync and deploy again. Cancelling permanently removes the staged `.app` file from environment storage.
 - A timed-out install is reported as failed. The operation may still finish in Business Central; the UI does not resume polling after the timeout.
 - Unpublishing old versions needs Business Central 25.4 or later and the Automation API; without those, cleanup is reported as a warning.
 - Secret values are held in memory in the extension host and in VS Code SecretStorage or `.env.bcdeploy`; no external vault is integrated.
@@ -318,7 +322,7 @@ Known limitations:
 1. **Publish to the VS Code Marketplace and Open VSX** with a signed release pipeline, and add a `@vscode/test-electron` integration job.
 2. **Live integration tests** against a disposable Business Central sandbox and a test-only service principal, so upload, polling, and unpublish behavior is verified against a real tenant and API version.
 3. **Automate AL packaging for arbitrary workspace layouts** by downloading symbols and invoking the AL compiler through the AL extension's own tooling, instead of depending on `al.package` for workspace-root projects. Add optional `.app` signing.
-4. **Manage scheduled installs** in the dashboard: list scheduled PTE operations, cancel them, and offer a "resume when installed" check. The API client methods already exist.
+4. **Automatic resume for scheduled installs**: detect when a scheduled dependency is installed and continue the remaining plan, optionally using the environment update-window times from the Admin Center API.
 5. **Deployment history and audit trail**: persist recent runs, timings, and installed-version changes per environment, with export for change records.
 6. **Pre/post deployment hooks**: optional commands before upload and after install for smoke tests, telemetry event checks, or notifications to Teams/Slack.
 7. **Cancellable deployments**: pass an `AbortSignal` through token, upload, and poll requests so a running deployment can be stopped from the dashboard.

@@ -14,6 +14,7 @@ import {
   type DeploymentHooks,
 } from '../core/deploy';
 import { evaluateAppForEnvironment } from '../core/status';
+import { buildScheduledOperations, scheduledOperationKey, toDeferredSchedule } from '../core/scheduled';
 import type {
   AppEnvState,
   DashboardState,
@@ -25,6 +26,8 @@ import type {
   InstalledApp,
   LocalApp,
   Notice,
+  OperationRecord,
+  ScheduledPteOperation,
   SyncMode,
   UiEnvironment,
   UiLocalApp,
@@ -46,6 +49,10 @@ interface EnvRuntime {
   syncedAt?: string;
   syncError?: string;
   syncing: boolean;
+  scheduledOperations?: ScheduledPteOperation[];
+  scheduledLoadedAt?: string;
+  scheduledError?: string;
+  scheduledLoading: boolean;
 }
 
 interface DashboardSession {
@@ -126,6 +133,8 @@ export class DashboardManager {
   private readonly sessions = new Set<DashboardSession>();
   private readonly envStates = new Map<string, EnvRuntime>();
   private readonly syncingEnvPromises = new Map<string, Promise<void>>();
+  private readonly loadingScheduledPromises = new Map<string, Promise<void>>();
+  private readonly cancellingScheduledKeys = new Set<string>();
   private model?: WorkspaceModel;
   private modelError?: string;
   private loaded = false;
@@ -269,7 +278,7 @@ export class DashboardManager {
   private getRuntime(env: EnvironmentConfig): EnvRuntime {
     let runtime = this.envStates.get(env.id);
     if (!runtime) {
-      runtime = { fingerprint: envFingerprint(env), syncing: false };
+      runtime = { fingerprint: envFingerprint(env), syncing: false, scheduledLoading: false };
       this.envStates.set(env.id, runtime);
     }
     return runtime;
@@ -286,7 +295,7 @@ export class DashboardManager {
         if (previous && previous.fingerprint === fingerprint) {
           nextStates.set(env.id, previous);
         } else {
-          nextStates.set(env.id, { fingerprint, syncing: false });
+          nextStates.set(env.id, { fingerprint, syncing: false, scheduledLoading: false });
         }
       }
       this.envStates.clear();
@@ -442,6 +451,16 @@ export class DashboardManager {
         syncing: runtime.syncing,
         syncedAt: runtime.syncedAt,
         syncError: runtime.syncError,
+        scheduledOperations: credentialsReady
+          ? buildScheduledOperations({
+              operations: runtime.scheduledOperations ?? [],
+              localApps: apps,
+              installedApps: runtime.installedApps,
+            })
+          : [],
+        scheduledLoadedAt: credentialsReady ? runtime.scheduledLoadedAt : undefined,
+        scheduledError: credentialsReady ? runtime.scheduledError : undefined,
+        scheduledLoading: runtime.scheduledLoading,
         bcVersion: runtime.envInfo?.version,
         status: runtime.envInfo?.status,
         friendlyName: runtime.envInfo?.friendlyName,
@@ -476,6 +495,7 @@ export class DashboardManager {
       busy: {
         syncingAll: this.syncingAll,
         syncingEnvIds: [...this.syncingEnvPromises.keys()],
+        cancellingScheduledKeys: [...this.cancellingScheduledKeys],
       },
       warnings,
       notice: this.notice,
@@ -517,10 +537,19 @@ export class DashboardManager {
     const promise = (async (): Promise<void> => {
       try {
         const api = this.createApi(env);
-        const [environments, apps] = await Promise.all([
+        const [environmentsResult, appsResult, scheduledResult] = await Promise.allSettled([
           api.listEnvironments(),
           api.listInstalledApps(env.environmentName),
+          api.listScheduledPteOperations(env.environmentName),
         ]);
+        if (environmentsResult.status === 'rejected') {
+          throw environmentsResult.reason;
+        }
+        if (appsResult.status === 'rejected') {
+          throw appsResult.reason;
+        }
+        const environments = environmentsResult.value;
+        const apps = appsResult.value;
         const info = environments.find(
           (candidate) => candidate.name.toLowerCase() === env.environmentName.toLowerCase(),
         );
@@ -528,10 +557,24 @@ export class DashboardManager {
         runtime.envInfo = info;
         runtime.syncedAt = new Date().toISOString();
         runtime.syncError = undefined;
+        if (scheduledResult.status === 'fulfilled') {
+          runtime.scheduledOperations = scheduledResult.value;
+          runtime.scheduledLoadedAt = new Date().toISOString();
+          runtime.scheduledError = undefined;
+        } else {
+          runtime.scheduledError = describeDeploymentError(scheduledResult.reason);
+          this.logger.log(
+            `Could not read scheduled installs for ${env.profileName} (${env.environmentName}): ${runtime.scheduledError}`,
+          );
+        }
+        const scheduledSummary =
+          scheduledResult.status === 'fulfilled'
+            ? `, ${runtime.scheduledOperations?.length ?? 0} scheduled install(s)`
+            : ', scheduled installs unavailable';
         this.logger.log(
           `Synced ${env.profileName} (${env.environmentName}): ${apps.length} installed extension(s)${
             info?.version ? `, BC ${info.version}` : ''
-          }.`,
+          }${scheduledSummary}.`,
         );
       } catch (error) {
         runtime.syncError = describeDeploymentError(error);
@@ -547,6 +590,76 @@ export class DashboardManager {
     })();
 
     this.syncingEnvPromises.set(envId, promise);
+    await promise;
+  }
+
+  /** Reloads only the pending scheduled PTE operations for one environment. Errors are kept in state.scheduledError. */
+  async refreshScheduled(envId: string, manual = false): Promise<void> {
+    await this.ensureLoaded();
+    const env = this.findEnv(envId);
+    if (!env) {
+      if (manual) {
+        this.setNotice('warning', 'Environment not found. Refresh the dashboard and try again.');
+        this.broadcast();
+      }
+      return;
+    }
+    if (env.credentialIssues.length > 0 || !env.clientSecret || !env.tenantId || !env.clientId) {
+      const reason = env.credentialIssues[0] ?? 'Client secret is missing.';
+      if (manual) {
+        this.setNotice('warning', `Cannot load scheduled installs for ${env.profileName}: ${reason}`);
+        this.broadcast();
+      }
+      return;
+    }
+
+    const existing = this.loadingScheduledPromises.get(envId);
+    if (existing) {
+      await existing;
+      return;
+    }
+
+    const runtime = this.getRuntime(env);
+    runtime.scheduledLoading = true;
+    this.broadcast();
+
+    const promise = (async (): Promise<void> => {
+      try {
+        const api = this.createApi(env);
+        const operations = await api.listScheduledPteOperations(env.environmentName);
+        runtime.scheduledOperations = operations;
+        runtime.scheduledLoadedAt = new Date().toISOString();
+        runtime.scheduledError = undefined;
+        this.logger.log(
+          `Scheduled installs in ${env.profileName} (${env.environmentName}): ${operations.length} pending operation(s).`,
+        );
+        if (manual) {
+          this.setNotice(
+            'info',
+            operations.length === 0
+              ? `No scheduled installs are pending in ${env.profileName}.`
+              : `${env.profileName} has ${operations.length} scheduled install${operations.length === 1 ? '' : 's'} pending.`,
+          );
+        }
+      } catch (error) {
+        runtime.scheduledError = describeDeploymentError(error);
+        this.logger.log(
+          `Could not read scheduled installs for ${env.profileName} (${env.environmentName}): ${runtime.scheduledError}`,
+        );
+        if (manual) {
+          this.setNotice(
+            'error',
+            `Could not load scheduled installs for ${env.profileName}: ${firstLine(runtime.scheduledError)}`,
+          );
+        }
+      } finally {
+        runtime.scheduledLoading = false;
+        this.loadingScheduledPromises.delete(envId);
+        this.broadcast();
+      }
+    })();
+
+    this.loadingScheduledPromises.set(envId, promise);
     await promise;
   }
 
@@ -900,7 +1013,7 @@ export class DashboardManager {
     } else if (result.status === 'scheduled') {
       this.setNotice(
         'warning',
-        `Deployment to ${env.profileName} is scheduled. Later dependent extensions wait until it is installed.`,
+        `Deployment to ${env.profileName} is scheduled. Open Scheduled installs to cancel it or see when blocked dependent extensions can continue.`,
       );
       void vscode.window.showWarningMessage(`BC Deploy: ${this.notice?.message ?? 'Deployment scheduled.'}`);
     } else {
@@ -1185,6 +1298,97 @@ export class DashboardManager {
     return result;
   }
 
+  async cancelScheduledFlow(envId: string, operationKey: string): Promise<boolean> {
+    if (!vscode.workspace.isTrusted) {
+      throw new Error('Trust this workspace before cancelling scheduled installs.');
+    }
+    await this.ensureLoaded();
+    const env = this.requireEnv(envId);
+    this.requireCredentials(env);
+    const runtime = this.getRuntime(env);
+    const view = buildScheduledOperations({
+      operations: runtime.scheduledOperations ?? [],
+      localApps: this.model?.apps ?? [],
+      installedApps: runtime.installedApps,
+    }).find((candidate) => candidate.key === operationKey);
+    if (!view) {
+      throw new Error('The scheduled install is no longer in the list. Refresh the environment and try again.');
+    }
+    if (!view.canCancel) {
+      throw new Error(view.cancelReason ?? 'This scheduled install cannot be cancelled from the dashboard.');
+    }
+    const targetVersion = view.targetVersion;
+    const scheduleKind = toDeferredSchedule(view.scheduleKind);
+    if (!targetVersion || !scheduleKind) {
+      throw new Error('The scheduled install is missing the target version or schedule kind, so it cannot be cancelled.');
+    }
+
+    const busyKey = `${env.id}::${view.key}`;
+    if (this.cancellingScheduledKeys.has(busyKey)) {
+      return false;
+    }
+
+    const dependentNames = view.blockedDependents.map((dependent) => `${dependent.name} ${dependent.version}`);
+    const details = [
+      `Environment: ${env.profileName} (${env.environmentName})`,
+      `Extension: ${view.appName}${view.publisher ? ` (${view.publisher})` : ''}`,
+      `Version: ${targetVersion}${view.sourceVersion && view.sourceVersion !== targetVersion ? ` (installed: ${view.sourceVersion})` : ''}`,
+      `Schedule: ${view.scheduleLabel}${view.targetRelease ? ` for platform release ${view.targetRelease}` : ''}`,
+    ];
+    if (dependentNames.length > 0) {
+      details.push(
+        `Waiting on this install: ${dependentNames.join(', ')}.`,
+        'These workspace extensions are no longer blocked by this install after it is cancelled.',
+      );
+    }
+    details.push(
+      '',
+      'Cancelling permanently removes the uploaded .app file for this version from environment storage. Installed extensions and data are not changed.',
+    );
+
+    const choice = await vscode.window.showWarningMessage(
+      `Cancel scheduled install of ${view.appName} ${targetVersion}?`,
+      { modal: true, detail: details.join('\n') },
+      'Cancel Scheduled Install',
+    );
+    if (!choice) {
+      return false;
+    }
+
+    this.cancellingScheduledKeys.add(busyKey);
+    this.broadcast();
+    let result: OperationRecord;
+    try {
+      const api = this.createApi(env);
+      this.logger.log(
+        `Cancelling the scheduled ${view.scheduleLabel.toLowerCase()} install of ${view.appName} ${targetVersion} in ${env.environmentName} (operation ${view.id || 'unknown'}).`,
+      );
+      result = await api.cancelScheduledPteVersion(env.environmentName, view.appId, targetVersion, scheduleKind);
+    } catch (error) {
+      const text = `Could not cancel the scheduled install of ${view.appName} ${targetVersion} in ${env.profileName}: ${firstLine(describeDeploymentError(error))}`;
+      this.logger.log(text);
+      throw new Error(text);
+    } finally {
+      this.cancellingScheduledKeys.delete(busyKey);
+    }
+
+    runtime.scheduledOperations = (runtime.scheduledOperations ?? []).filter(
+      (operation) => scheduledOperationKey(operation) !== view.key,
+    );
+    const resultDetail = result.id
+      ? ` Cancel operation ${result.id}${result.status ? ` (${result.status})` : ''}.`
+      : '';
+    let notice = `Cancelled the scheduled install of ${view.appName} ${targetVersion} in ${env.profileName}.${resultDetail}`;
+    if (dependentNames.length > 0) {
+      notice += ` No longer blocked by this install: ${dependentNames.join(', ')}.`;
+    }
+    this.logger.log(notice);
+    await this.refreshScheduled(env.id, false);
+    this.setNotice('info', notice);
+    this.broadcast();
+    return true;
+  }
+
   async openAppJson(appId?: string): Promise<void> {
     await this.ensureLoaded();
     let app = appId ? this.findApp(appId) : this.getActiveApp();
@@ -1285,6 +1489,16 @@ export class DashboardManager {
         case 'unpublishOld':
           if (typeof message.envId === 'string' && typeof message.appId === 'string') {
             await this.unpublishOldFlow(message.envId, message.appId);
+          }
+          break;
+        case 'refreshScheduled':
+          if (typeof message.envId === 'string') {
+            await this.refreshScheduled(message.envId, true);
+          }
+          break;
+        case 'cancelScheduled':
+          if (typeof message.envId === 'string' && typeof message.key === 'string') {
+            await this.cancelScheduledFlow(message.envId, message.key);
           }
           break;
         case 'updateSetting':

@@ -1,4 +1,5 @@
 export type DeploymentSchedule = 'Immediate' | 'UpdateWindow' | 'NextMinorUpdate' | 'NextMajorUpdate';
+export type DeferredDeploymentSchedule = Exclude<DeploymentSchedule, 'Immediate'>;
 export type SyncMode = 'Add' | 'ForceSync';
 export type VersionBumpPart = 'major' | 'minor' | 'build' | 'revision';
 export type AppEnvState = 'current' | 'update' | 'not-installed' | 'ahead' | 'unknown';
@@ -54,7 +55,46 @@ export interface OperationRecord {
 export interface ScheduledPteOperation extends OperationRecord {
   appId: string;
   scheduleKind?: string;
+  name?: string;
+  publisher?: string;
+  targetRelease?: string;
+  syncMode?: string;
+  languageId?: string;
+  countryCode?: string;
   parameters?: Record<string, unknown>;
+}
+
+export interface ScheduledDependentView {
+  appId: string;
+  name: string;
+  version: string;
+  /** 1 = direct dependency on the scheduled app; 2 or more = indirect workspace dependent. */
+  depth: number;
+  /** Required version of the scheduled app for direct dependents. */
+  requiredVersion?: string;
+  /** Name of the dependent extension one step closer to the scheduled app (indirect dependents only). */
+  via?: string;
+}
+
+export interface UiScheduledOperation {
+  key: string;
+  id: string;
+  appId: string;
+  appName: string;
+  publisher?: string;
+  targetVersion?: string;
+  sourceVersion?: string;
+  scheduleKind?: string;
+  scheduleLabel: string;
+  continueLabel: string;
+  targetRelease?: string;
+  status: string;
+  createdOn?: string;
+  createdBy?: string;
+  localAppId?: string;
+  canCancel: boolean;
+  cancelReason?: string;
+  blockedDependents: ScheduledDependentView[];
 }
 
 export interface AutomationExtension {
@@ -217,6 +257,10 @@ export interface UiEnvironment {
   syncing: boolean;
   syncedAt?: string;
   syncError?: string;
+  scheduledOperations: UiScheduledOperation[];
+  scheduledLoadedAt?: string;
+  scheduledError?: string;
+  scheduledLoading: boolean;
   bcVersion?: string;
   status?: string;
   friendlyName?: string;
@@ -287,6 +331,8 @@ export interface DashboardState {
   busy: {
     syncingAll: boolean;
     syncingEnvIds: string[];
+    /** Entries have the form `<envId>::<operation key>`. */
+    cancellingScheduledKeys: string[];
   };
   warnings: string[];
   notice?: Notice;
@@ -302,6 +348,8 @@ export type WebviewToHostMessage =
   | { type: 'bumpVersion'; appId: string }
   | { type: 'setSecret'; envId?: string }
   | { type: 'unpublishOld'; envId: string; appId: string }
+  | { type: 'refreshScheduled'; envId: string }
+  | { type: 'cancelScheduled'; envId: string; key: string }
   | { type: 'updateSetting'; key: UiSettingKey; value: boolean | string }
   | { type: 'openPanel' }
   | { type: 'openAppJson'; appId: string }

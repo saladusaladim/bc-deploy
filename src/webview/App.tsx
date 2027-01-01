@@ -604,10 +604,272 @@ function Onboarding({ post, hasWorkspace }: { post: (message: WebviewToHostMessa
   );
 }
 
+function ScheduledInstallsPanel({
+  env,
+  state,
+  busyKeys,
+  post,
+}: {
+  env: UiEnvironment;
+  state: DashboardState;
+  busyKeys: string[];
+  post: (message: WebviewToHostMessage) => void;
+}): ReactNode {
+  const operations = env.scheduledOperations;
+  const loaded = Boolean(env.scheduledLoadedAt);
+  const refreshDisabled = !env.credentialsReady || env.scheduledLoading || env.syncing;
+  const blockedExtensions = new Set(
+    operations.flatMap((operation) => operation.blockedDependents.map((dependent) => dependent.appId.toLowerCase())),
+  );
+
+  return (
+    <div className="card scheduled-card" id="panel-scheduled" role="tabpanel" aria-labelledby="tab-scheduled">
+      <div className="panel-heading scheduled-heading">
+        <div>
+          <h3>Scheduled installs in {env.profileName}</h3>
+          <span className="panel-heading-meta">
+            {env.scheduledLoading
+              ? 'Refreshing scheduled operations…'
+              : loaded
+                ? `${operations.length} pending operation${operations.length === 1 ? '' : 's'}${
+                    blockedExtensions.size > 0
+                      ? ` · ${blockedExtensions.size} blocked extension${blockedExtensions.size === 1 ? '' : 's'}`
+                      : ''
+                  } · Refreshed ${relativeTime(env.scheduledLoadedAt)}`
+                : 'Pending PTE install and update operations from the Admin Center API.'}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="btn btn-secondary btn-small"
+          onClick={() => post({ type: 'refreshScheduled', envId: env.id })}
+          disabled={refreshDisabled}
+          title={
+            !env.credentialsReady
+              ? 'Set the environment credentials first.'
+              : 'Reload pending scheduled installs from the Admin Center API'
+          }
+        >
+          <Icon name="refresh" size={14} className={env.scheduledLoading ? 'spin' : undefined} />
+          {env.scheduledLoading ? 'Refreshing…' : 'Refresh scheduled'}
+        </button>
+      </div>
+
+      {env.scheduledError && (
+        <div className="callout callout-warning scheduled-callout" role="status">
+          <Icon name="warning" size={16} />
+          <div>
+            <strong>Scheduled installs could not be loaded.</strong> {env.scheduledError}
+            {env.credentialsReady && (
+              <button
+                type="button"
+                className="inline-action"
+                onClick={() => post({ type: 'refreshScheduled', envId: env.id })}
+                disabled={refreshDisabled}
+              >
+                Try again
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!env.credentialsReady ? (
+        <div className="empty-inline">
+          <Icon name="key" size={20} />
+          <div>
+            <strong>Credentials are incomplete</strong>
+            <span>Set the environment credentials and sync to list scheduled installs.</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-small"
+              onClick={() => post({ type: 'setSecret', envId: env.id })}
+            >
+              <Icon name="key" size={14} /> Set client secret
+            </button>
+          </div>
+        </div>
+      ) : !loaded ? (
+        env.scheduledLoading ? (
+          <div className="empty-inline">
+            <Icon name="spinner" size={20} className="spin" />
+            <div>
+              <strong>Loading scheduled installs…</strong>
+              <span>Reading pending PTE operations from the Admin Center API.</span>
+            </div>
+          </div>
+        ) : env.scheduledError ? null : (
+          <div className="empty-inline">
+            <Icon name="clock" size={20} />
+            <div>
+              <strong>No scheduled install snapshot yet</strong>
+              <span>Sync this environment to list pending scheduled installs and the extensions that wait for them.</span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-small"
+                onClick={() => post({ type: 'syncEnv', envId: env.id })}
+                disabled={env.syncing}
+              >
+                <Icon name="refresh" size={14} className={env.syncing ? 'spin' : undefined} /> Sync environment
+              </button>
+            </div>
+          </div>
+        )
+      ) : operations.length === 0 ? (
+        <div className="empty-inline">
+          <Icon name="check" size={20} />
+          <div>
+            <strong>No scheduled installs are pending in {env.profileName}</strong>
+            <span>
+              Deploying with the Next update window, Next minor update, or Next major update schedule creates a pending
+              operation here. You can cancel it before the install runs.
+            </span>
+          </div>
+        </div>
+      ) : (
+        <ul className="scheduled-list">
+          {operations.map((operation) => {
+            const busyKey = `${env.id}::${operation.key}`;
+            const cancelling = busyKeys.includes(busyKey);
+            const directCount = operation.blockedDependents.filter((dependent) => dependent.depth === 1).length;
+            const cancelDisabledReason = !state.trusted
+              ? 'Trust this workspace to cancel scheduled installs.'
+              : !operation.canCancel
+                ? operation.cancelReason
+                : state.isDeploying
+                  ? 'Wait for the current deployment to finish.'
+                  : undefined;
+            return (
+              <li key={operation.key} className={`scheduled-item${cancelling ? ' is-busy' : ''}`}>
+                <div className="scheduled-row">
+                  <div className="scheduled-ident">
+                    <Monogram app={{ id: operation.appId || operation.appName, name: operation.appName }} />
+                    <div className="scheduled-info">
+                      <div className="scheduled-name-row">
+                        <span className="scheduled-name">{operation.appName}</span>
+                        <span className="version-chip">
+                          {operation.targetVersion ? `v${operation.targetVersion}` : 'version unknown'}
+                        </span>
+                        <span className={`schedule-badge${operation.canCancel ? '' : ' is-locked'}`}>
+                          <Icon name="clock" size={12} /> {operation.scheduleLabel}
+                        </span>
+                        {operation.localAppId && <span className="local-match">Workspace app</span>}
+                        {operation.status && operation.status !== 'scheduled' && (
+                          <span className="state-badge is-busy">{operation.status}</span>
+                        )}
+                      </div>
+                      <div className="scheduled-meta">
+                        {operation.publisher && <span>{operation.publisher}</span>}
+                        {operation.appId && (
+                          <span className="mono" title={operation.appId}>
+                            {shortId(operation.appId)}
+                          </span>
+                        )}
+                        {operation.targetRelease && <span>Platform release {operation.targetRelease}</span>}
+                        {operation.createdOn && (
+                          <span title={operation.createdOn}>Scheduled {relativeTime(operation.createdOn)}</span>
+                        )}
+                        {operation.createdBy && <span title={operation.createdBy}>by {shortId(operation.createdBy)}</span>}
+                        {operation.id && (
+                          <span>
+                            Operation{' '}
+                            <span className="mono" title={operation.id}>
+                              {shortId(operation.id)}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="scheduled-actions">
+                    <button
+                      type="button"
+                      className="btn btn-danger-quiet btn-small"
+                      onClick={() => post({ type: 'cancelScheduled', envId: env.id, key: operation.key })}
+                      disabled={Boolean(cancelDisabledReason) || cancelling}
+                      title={
+                        cancelDisabledReason ??
+                        `Cancel the scheduled install of ${operation.appName}${operation.targetVersion ? ` ${operation.targetVersion}` : ''}`
+                      }
+                    >
+                      <Icon
+                        name={cancelling ? 'spinner' : 'close'}
+                        size={14}
+                        className={cancelling ? 'spin' : undefined}
+                      />
+                      {cancelling ? 'Cancelling…' : 'Cancel scheduled install'}
+                    </button>
+                    {!operation.canCancel && operation.cancelReason && (
+                      <span className="scheduled-cancel-note">{operation.cancelReason}</span>
+                    )}
+                  </div>
+                </div>
+
+                {operation.blockedDependents.length > 0 ? (
+                  <div className="scheduled-dependents">
+                    <div className="scheduled-dependents-head">
+                      <Icon name="lock" size={13} /> Blocked dependent extensions{' '}
+                      <span className="count-pill">{operation.blockedDependents.length}</span>
+                      <span className="scheduled-dependents-sub">
+                        {directCount === operation.blockedDependents.length
+                          ? 'Direct workspace dependents'
+                          : directCount === 0
+                            ? 'Indirect workspace dependents'
+                            : `${directCount} direct · ${operation.blockedDependents.length - directCount} indirect`}
+                      </span>
+                    </div>
+                    <div className="dependent-chips">
+                      {operation.blockedDependents.map((dependent) => (
+                        <span
+                          key={dependent.appId}
+                          className={`dependent-chip${dependent.depth > 1 ? ' is-indirect' : ''}`}
+                          title={
+                            dependent.depth > 1
+                              ? `Indirect dependent through ${dependent.via ?? 'another workspace extension'}`
+                              : `Directly depends on ${operation.appName}${dependent.requiredVersion ? ` ${dependent.requiredVersion}` : ''}`
+                          }
+                        >
+                          <span className="dependent-name">{dependent.name}</span>
+                          <span className="version-chip">v{dependent.version}</span>
+                          <span className="dependent-kind">
+                            {dependent.depth === 1
+                              ? dependent.requiredVersion
+                                ? `needs ≥ v${dependent.requiredVersion}`
+                                : 'direct dependent'
+                              : `via ${dependent.via ?? 'workspace app'}`}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                    <p className="scheduled-continue">
+                      <Icon name="clock" size={13} />
+                      <span>
+                        These extensions can continue <strong>{operation.continueLabel}</strong>.
+                        {operation.canCancel
+                          ? ' Cancel the scheduled install if these extensions must deploy before then.'
+                          : ''}
+                      </span>
+                    </p>
+                  </div>
+                ) : (
+                  <p className="scheduled-continue scheduled-continue-none">
+                    <Icon name="check" size={13} />
+                    <span>No workspace extension depends on this app. Nothing is blocked by this scheduled install.</span>
+                  </p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function App({ state, mode, post }: AppProps): ReactNode {
   const [selectedEnvId, setSelectedEnvId] = useState('');
   const [selectedAppId, setSelectedAppId] = useState('');
-  const [detailTab, setDetailTab] = useState<'workspace' | 'installed'>('workspace');
+  const [detailTab, setDetailTab] = useState<'workspace' | 'installed' | 'scheduled'>('workspace');
   const [installedSearch, setInstalledSearch] = useState('');
   const [logsOpen, setLogsOpen] = useState(false);
   const detailRef = useRef<HTMLElement | null>(null);
@@ -648,6 +910,15 @@ export function App({ state, mode, post }: AppProps): ReactNode {
   const selectedEnv = envs.find((env) => env.id === selectedEnvId) ?? envs[0];
   const selectedApp = apps.find((app) => app.id === selectedAppId) ?? apps[0];
   const selectedView = selectedEnv && selectedApp ? state?.appViews[selectedEnv.id]?.[selectedApp.id] : undefined;
+
+  const scheduledBlocker =
+    selectedApp && state?.settings.includeLocalDependencies
+      ? selectedEnv?.scheduledOperations.find((operation) =>
+          operation.blockedDependents.some(
+            (dependent) => dependent.appId.toLowerCase() === selectedApp.id.toLowerCase(),
+          ),
+        )
+      : undefined;
 
   const localIds = useMemo(() => new Set(apps.map((app) => app.id.toLowerCase())), [apps]);
 
@@ -729,6 +1000,9 @@ export function App({ state, mode, post }: AppProps): ReactNode {
     }
     if (selectedView?.blockers.length) {
       return selectedView.blockers[0];
+    }
+    if (scheduledBlocker && !selectedView?.skippedByDefault) {
+      return `Waiting for ${scheduledBlocker.appName} to finish its scheduled install. This extension can continue ${scheduledBlocker.continueLabel}.`;
     }
     if (selectedView?.skippedByDefault) {
       return `Version ${selectedApp.version} is already installed. Bump the version or turn off "Check versions".`;
@@ -1027,6 +1301,14 @@ export function App({ state, mode, post }: AppProps): ReactNode {
                       <Icon name="clock" size={13} />
                       {isSyncing ? 'Syncing…' : env.synced ? `Synced ${relativeTime(env.syncedAt)}` : 'Not synced yet'}
                     </span>
+                    {env.scheduledLoadedAt && env.scheduledOperations.length > 0 && (
+                      <span
+                        className="env-scheduled-count"
+                        title={`${env.scheduledOperations.length} scheduled install${env.scheduledOperations.length === 1 ? '' : 's'} pending`}
+                      >
+                        <Icon name="clock" size={12} /> {env.scheduledOperations.length} scheduled
+                      </span>
+                    )}
                     {blockedCount !== undefined && blockedCount > 0 && (
                       <span className="env-blocked-count">
                         <Icon name="lock" size={12} /> {blockedCount} blocked
@@ -1281,6 +1563,20 @@ export function App({ state, mode, post }: AppProps): ReactNode {
               <Icon name="database" size={15} /> Installed in environment{' '}
               <span className="count-pill">{selectedEnv.synced ? selectedEnv.installedApps.length : '—'}</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              id="tab-scheduled"
+              aria-selected={detailTab === 'scheduled'}
+              aria-controls="panel-scheduled"
+              className={`tab${detailTab === 'scheduled' ? ' is-active' : ''}`}
+              onClick={() => setDetailTab('scheduled')}
+            >
+              <Icon name="clock" size={15} /> Scheduled installs{' '}
+              <span className="count-pill">
+                {selectedEnv.scheduledLoadedAt ? selectedEnv.scheduledOperations.length : '—'}
+              </span>
+            </button>
           </div>
 
           {detailTab === 'workspace' && (
@@ -1408,7 +1704,15 @@ export function App({ state, mode, post }: AppProps): ReactNode {
                           title={deployDisabledReason ?? `Deploy ${selectedApp.name} to ${selectedEnv.profileName}`}
                         >
                           <Icon
-                            name={state.isDeploying ? 'spinner' : selectedView?.blockers.length ? 'lock' : 'play'}
+                            name={
+                              state.isDeploying
+                                ? 'spinner'
+                                : selectedView?.blockers.length
+                                  ? 'lock'
+                                  : scheduledBlocker
+                                    ? 'clock'
+                                    : 'play'
+                            }
                             size={14}
                             className={state.isDeploying ? 'spin' : undefined}
                           />
@@ -1418,7 +1722,9 @@ export function App({ state, mode, post }: AppProps): ReactNode {
                               ? 'Up to date'
                               : selectedView?.blockers.length
                                 ? 'Blocked'
-                                : 'Deploy'}
+                                : scheduledBlocker
+                                  ? 'Waiting'
+                                  : 'Deploy'}
                         </button>
                       </div>
                     </div>
@@ -1515,6 +1821,28 @@ export function App({ state, mode, post }: AppProps): ReactNode {
                               <li key={index}>{warning}</li>
                             ))}
                           </ul>
+                        </div>
+                      </div>
+                    )}
+
+                    {scheduledBlocker && (
+                      <div className="callout callout-warning scheduled-wait-callout">
+                        <Icon name="clock" size={16} />
+                        <div>
+                          <strong>Waiting for a scheduled install</strong>
+                          <p>
+                            {scheduledBlocker.appName}
+                            {scheduledBlocker.targetVersion ? ` ${scheduledBlocker.targetVersion}` : ''} has a pending
+                            scheduled install ({scheduledBlocker.scheduleLabel}). {selectedApp.name} can continue{' '}
+                            {scheduledBlocker.continueLabel}.
+                          </p>
+                          <button
+                            type="button"
+                            className="inline-action"
+                            onClick={() => setDetailTab('scheduled')}
+                          >
+                            Open scheduled installs
+                          </button>
                         </div>
                       </div>
                     )}
@@ -1642,6 +1970,15 @@ export function App({ state, mode, post }: AppProps): ReactNode {
                 )}
               </div>
             </div>
+          )}
+
+          {detailTab === 'scheduled' && (
+            <ScheduledInstallsPanel
+              env={selectedEnv}
+              state={state}
+              busyKeys={state.busy.cancellingScheduledKeys}
+              post={post}
+            />
           )}
 
           {detailTab === 'installed' && (

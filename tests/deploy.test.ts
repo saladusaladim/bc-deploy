@@ -555,6 +555,7 @@ describe('runDeployment scheduled installs', () => {
     expect(result.steps[0].message).toContain('next update window');
     expect(result.steps[1].status).toBe('blocked');
     expect(result.steps[1].message).toContain('Waiting for Lib to be installed');
+    expect(result.steps[1].message).toContain('after the install runs in the next update window');
     expect(api.uploads).toHaveLength(1);
     expect(api.uploads[0].deploymentSchedule).toBe('UpdateWindow');
     expect(packageCalls).toEqual(['lib', 'main']);
